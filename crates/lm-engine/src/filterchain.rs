@@ -110,21 +110,41 @@ const LV2_COMP: &str = "http://lsp-plug.in/plugins/lv2/compressor_stereo";
 const LV2_EQ: &str = "http://lsp-plug.in/plugins/lv2/para_equalizer_x16_stereo";
 const LV2_LIMITER: &str = "http://lsp-plug.in/plugins/lv2/limiter_stereo";
 
+/// Rows of the post-EQ stereo matrix. Averaging a duplicated mono input
+/// preserves its level. Balance always refers to the output channels.
+pub fn stereo_controls(p: lm_protocol::StereoParams) -> [(&'static str, f32); 4] {
+    let balance = f32::from(p.balance.clamp(-100, 100)) / 100.0;
+    let left = 1.0 - balance.max(0.0);
+    let right = 1.0 + balance.min(0.0);
+    let direct = if p.mono { 0.5 } else if p.swap { 0.0 } else { 1.0 };
+    let cross = 1.0 - direct;
+    [
+        ("panl:Gain 1", left * direct), ("panl:Gain 2", left * cross),
+        ("panr:Gain 1", right * cross), ("panr:Gain 2", right * direct),
+    ]
+}
+
 fn strip_graph() -> serde_json::Value {
     json!({
         "nodes": [
             { "type": "lv2", "name": "gate", "plugin": LV2_GATE },
             { "type": "lv2", "name": "comp", "plugin": LV2_COMP },
             { "type": "lv2", "name": "eq",   "plugin": LV2_EQ },
+            { "type": "builtin", "name": "panl", "label": "mixer", "control": { "Gain 1": 1.0, "Gain 2": 0.0 } },
+            { "type": "builtin", "name": "panr", "label": "mixer", "control": { "Gain 1": 0.0, "Gain 2": 1.0 } },
         ],
         "links": [
             { "output": "gate:out_l", "input": "comp:in_l" },
             { "output": "gate:out_r", "input": "comp:in_r" },
             { "output": "comp:out_l", "input": "eq:in_l" },
             { "output": "comp:out_r", "input": "eq:in_r" },
+            { "output": "eq:out_l", "input": "panl:In 1" },
+            { "output": "eq:out_r", "input": "panl:In 2" },
+            { "output": "eq:out_l", "input": "panr:In 1" },
+            { "output": "eq:out_r", "input": "panr:In 2" },
         ],
         "inputs":  [ "gate:in_l", "gate:in_r" ],
-        "outputs": [ "eq:out_l", "eq:out_r" ],
+        "outputs": [ "panl:Out", "panr:Out" ],
     })
 }
 
@@ -462,6 +482,15 @@ mod tests {
     }
 
     #[test]
+    fn stereo_matrix_never_boosts_or_changes_capture_channels() {
+        let matrix = |mono, swap, balance| stereo_controls(lm_protocol::StereoParams { mono, swap, balance }).map(|p| p.1);
+        assert_eq!(matrix(false, false, 0), [1., 0., 0., 1.]);
+        assert_eq!(matrix(false, true, -50), [0., 1., 0.5, 0.]);
+        assert_eq!(matrix(true, true, 0), [0.5; 4]);
+        assert_eq!(matrix(true, false, 120), [0., 0., 0.5, 0.5]);
+    }
+
+    #[test]
     fn voice_is_fully_wet_stereo_before_dynamics() {
         use lm_protocol::DenoiseParams;
         let p = DenoiseParams { enabled: true, threshold_pct: 60, hold_ms: 842 };
@@ -471,7 +500,7 @@ mod tests {
         assert!(args["capture.props"].get("target.object").is_none());
         let g = &args["filter.graph"];
         assert_eq!(g["inputs"], json!(["dn:Input (L)", "dn:Input (R)"]));
-        assert_eq!(g["outputs"], json!(["eq:out_l", "eq:out_r"]));
+        assert_eq!(g["outputs"], json!(["panl:Out", "panr:Out"]));
         let dn = &g["nodes"][0];
         assert_eq!(dn["label"], "noise_suppressor_stereo");
         for (key, value) in voice_controls(p) {
@@ -499,11 +528,11 @@ mod tests {
             .iter()
             .map(|n| n["name"].as_str().expect("node name"))
             .collect();
-        assert_eq!(names, ["gate", "comp", "eq"]);
+        assert_eq!(names, ["gate", "comp", "eq", "panl", "panr"]);
         // The Props keys the engine writes are "<node>:<port>"; these prefixes
         // are the contract between filterchain.rs and engine.rs.
         assert_eq!(v["filter.graph"]["inputs"][0], "gate:in_l");
-        assert_eq!(v["filter.graph"]["outputs"][0], "eq:out_l");
+        assert_eq!(v["filter.graph"]["outputs"][0], "panl:Out");
     }
 
     #[test]

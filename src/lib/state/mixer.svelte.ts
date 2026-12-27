@@ -4,7 +4,7 @@
  * backend. Continuous controls (fader drags) throttle IPC to one call per
  * animation frame, with a guaranteed final send.
  */
-import { CH_NULL, type AppRoute, type AppState, type BusId, type BusState, type ChannelPair, type StripKind, type CompParams, type DenoiseParams, type DeviceInfo, type EqParams, type GateParams, type LimiterParams, type StripState } from "../types";
+import { CH_NULL, type AppRoute, type AppState, type BusId, type BusState, type ChannelPair, type StripKind, type CompParams, type DenoiseParams, type StereoParams, type DeviceInfo, type EqParams, type GateParams, type LimiterParams, type StripState } from "../types";
 import { ipc, type Target } from "../ipc";
 import { ingestFrame, setWindowVisible } from "./meters";
 
@@ -163,6 +163,13 @@ class MixerStore {
 
   retryHardware(target: Target): void {
     void ipc.retryHardware(target);
+  }
+
+  setStereo(stripId: number, patch: Partial<StereoParams>): void {
+    const s = this.strip(stripId);
+    if (!s) return;
+    s.stereo = { ...s.stereo, ...patch };
+    void ipc.setStereo(stripId, s.stereo);
   }
 
   setDenoiseParams(stripId: number, patch: Partial<DenoiseParams>): void {

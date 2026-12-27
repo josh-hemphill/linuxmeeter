@@ -408,6 +408,15 @@ fn set_gate_params(
 }
 
 #[tauri::command]
+fn set_stereo(
+    data: tauri::State<AppData>,
+    strip_id: StripId,
+    params: lm_protocol::StereoParams,
+) -> Result<(), String> {
+    send(&data, EngineCommand::SetStereo { strip: strip_id, params })
+}
+
+#[tauri::command]
 fn set_denoise_params(
     data: tauri::State<AppData>,
     strip_id: StripId,
@@ -1168,6 +1177,7 @@ fn main() {
             set_solo,
             set_route,
             set_gate_params,
+            set_stereo,
             set_denoise_params,
             retry_hardware,
             set_comp_params,

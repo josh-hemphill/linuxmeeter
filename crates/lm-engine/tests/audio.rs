@@ -234,7 +234,7 @@ impl Rig {
     }
 
     fn tone(&mut self, name: &str, freq: f32, amplitude: f32) {
-        self.tones.push(Tone::new(self.core.clone(), name, freq, amplitude));
+        self.tones.push(Tone::new(self.core.clone(), name, freq, [amplitude; 2]));
     }
 
     fn set_props(&self, node_name: &str, bytes: &[u8]) {
@@ -302,7 +302,7 @@ struct Tone {
 }
 
 impl Tone {
-    fn new(core: CoreRc, name: &str, freq: f32, amplitude: f32) -> Self {
+    fn new(core: CoreRc, name: &str, freq: f32, amplitude: [f32; 2]) -> Self {
         let props = properties! {
             *pipewire::keys::MEDIA_TYPE => "Audio",
             *pipewire::keys::MEDIA_CATEGORY => "Playback",
@@ -324,14 +324,13 @@ impl Tone {
                 let Some(slice) = data.data() else { return };
                 let frames = slice.len() / STRIDE;
                 for f in 0..frames {
-                    let v = amplitude * phase.sin();
+                    let v = phase.sin();
                     *phase += step;
                     if *phase > std::f32::consts::TAU {
                         *phase -= std::f32::consts::TAU;
                     }
-                    let bytes = v.to_ne_bytes();
-                    slice[f * STRIDE..f * STRIDE + 4].copy_from_slice(&bytes);
-                    slice[f * STRIDE + 4..f * STRIDE + 8].copy_from_slice(&bytes);
+                    slice[f * STRIDE..f * STRIDE + 4].copy_from_slice(&(v * amplitude[0]).to_ne_bytes());
+                    slice[f * STRIDE + 4..f * STRIDE + 8].copy_from_slice(&(v * amplitude[1]).to_ne_bytes());
                 }
                 let chunk = data.chunk_mut();
                 *chunk.offset_mut() = 0;
@@ -389,6 +388,7 @@ fn strip(id: u32) -> StripState {
         gate: Default::default(),
         comp: Default::default(),
         denoise: Default::default(),
+        stereo: Default::default(),
         eq: Default::default(),
     };
     s.gain_db = 0.0;
@@ -448,6 +448,34 @@ fn optional_stereo_voice_filter_loads_and_processes() {
     rig.settle(1200);
     let gated = rig.measure(&output, 500)[0];
     assert!(gated < peak - 10.0, "wet graph did not suppress the tone: {peak} -> {gated}");
+}
+
+#[test]
+#[ignore = "requires the private daemon"]
+fn stereo_balance_and_mono_apply_after_the_selected_channel_pair() {
+    let mut rig = Rig::new();
+    let cap = "lm.strip.stereo.cap";
+    rig.want_control(cap);
+    rig.load(&hardware_strip_args("lm.strip.stereo", "Stereo"));
+    rig.tones.push(Tone::new(rig.core.clone(), "lm.test.left", 1000.0, [0.1, 0.0]));
+    rig.settle(400);
+    make_transparent(&rig, cap);
+    let out = rig.tap("stereo", "lm.strip.stereo.out");
+    rig.route("lm.test.left", cap, true);
+    let measure = |mono, swap, balance| {
+        let controls = lm_engine::filterchain::stereo_controls(lm_protocol::StereoParams { mono, swap, balance });
+        rig.set_props(cap, &params::filter_params(&controls));
+        rig.settle(300);
+        rig.measure(&out, 400)
+    };
+    let [l, r, ..] = measure(false, false, 0);
+    assert!(l > -25.0 && r < -70.0, "{l}, {r}");
+    let [a, b, ..] = measure(false, true, 0);
+    assert!(a < -70.0 && (b - l).abs() < 1.0);
+    let [a, b, ..] = measure(true, false, 0);
+    assert!((a - b).abs() < 0.2 && (l - a - 6.0).abs() < 1.0);
+    let [a, b, ..] = measure(true, false, 100);
+    assert!(a < -70.0 && (l - b - 6.0).abs() < 1.0);
 }
 
 /// Build the production signal path: tone -> strip (gate/comp/eq) -> A1

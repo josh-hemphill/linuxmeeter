@@ -133,6 +133,7 @@ mod tests {
             gate: Default::default(),
             comp: Default::default(),
             denoise: Default::default(),
+            stereo: Default::default(),
             eq: Default::default(),
             channels: None,
         }

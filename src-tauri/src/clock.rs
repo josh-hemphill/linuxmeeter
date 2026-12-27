@@ -567,6 +567,7 @@ S   53      0      0    ---     ---   ---   ---     0                  bluez_mid
             gate: Default::default(),
             comp: Default::default(),
             denoise: Default::default(),
+            stereo: Default::default(),
             eq: Default::default(),
         };
         let bus = BusState {

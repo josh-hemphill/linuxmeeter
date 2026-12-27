@@ -15,6 +15,12 @@ export interface GateParams {
   holdMs: number;
 }
 
+export interface StereoParams {
+  mono: boolean;
+  swap: boolean;
+  balance: number;
+}
+
 export interface DenoiseParams {
   enabled: boolean;
   thresholdPct: number;
@@ -80,6 +86,7 @@ export interface StripState {
   gate: GateParams;
   comp: CompParams;
   denoise: DenoiseParams;
+  stereo: StereoParams;
   eq: EqParams;
 }
 

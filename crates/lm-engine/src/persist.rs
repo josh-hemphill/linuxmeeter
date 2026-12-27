@@ -161,6 +161,7 @@ pub fn delete_profile(name: &str) -> io::Result<()> {
 /// Reset transient runtime state that should never survive a restart.
 fn sanitize(p: &mut Profile) {
     for s in &mut p.strips {
+        s.stereo.balance = s.stereo.balance.clamp(-100, 100);
         s.denoise = if s.kind == StripKind::Hardware {
             s.denoise.normalized()
         } else {
@@ -214,6 +215,7 @@ mod tests {
             gate: GateParams::default(),
             comp: Default::default(),
             denoise: Default::default(),
+            stereo: Default::default(),
             eq: EqParams::default(),
         }
     }

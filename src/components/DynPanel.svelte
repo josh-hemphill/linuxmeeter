@@ -338,6 +338,18 @@
       </button>
     </header>
 
+    <section class="voicefields">
+      <button class="enbtn" class:active={strip.stereo.mono} aria-pressed={strip.stereo.mono}
+        onclick={() => mixer.setStereo(strip.id, { mono: !strip.stereo.mono })}>MONO</button>
+      <button class="enbtn" class:active={strip.stereo.swap} aria-pressed={strip.stereo.swap} disabled={strip.stereo.mono}
+        onclick={() => mixer.setStereo(strip.id, { swap: !strip.stereo.swap })}>SWAP L/R</button>
+      <label>Balance L
+        <input type="range" min="-100" max="100" step="1" value={strip.stereo.balance}
+          onchange={(e) => mixer.setStereo(strip.id, { balance: e.currentTarget.valueAsNumber })} />
+        R</label>
+      <button class="enbtn" title="Center balance" onclick={() => mixer.setStereo(strip.id, { balance: 0 })}>{strip.stereo.balance || "CENTER"}</button>
+    </section>
+
     {#if strip.kind === "hardware"}
       {@const voice = strip.denoise}
       {@const blocked = mixer.blockedMics[strip.id]}
@@ -445,11 +457,11 @@
 
 <style>
   .voice { display: grid; gap: 7px; }
-  .voicefields { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+  .voicefields { align-items: center; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
   .voicefields input { width: 56px; background: var(--bg-1); color: var(--text-1); padding: 3px; }
   .voicefields, .voiceinfo { color: var(--text-2); font-size: 11px; }
   .voice [role="alert"] { color: var(--text-1); font-size: 12px; }
-  .voice .active { color: var(--accent); }
+  .voice .active, .voicefields .active { color: var(--accent); }
 
   .scrim {
     position: fixed;

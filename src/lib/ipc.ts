@@ -3,7 +3,7 @@
  * In a browser (no Tauri runtime) or with VITE_MOCK=1 the mock backend is
  * used, so `pnpm dev` gives a fully animated console for design iteration.
  */
-import { CH_NULL, type AppState, type BusId, type ChannelPair, type StripKind, type CompParams, type DenoiseParams, type EqParams, type GateParams, type LimiterParams, type MeterFrame } from "./types";
+import { CH_NULL, type AppState, type BusId, type ChannelPair, type StripKind, type CompParams, type DenoiseParams, type StereoParams, type EqParams, type GateParams, type LimiterParams, type MeterFrame } from "./types";
 import { mockIpc } from "./mock";
 import { gainToWire } from "./utils/db";
 
@@ -68,6 +68,7 @@ export interface Ipc {
   recordBus(profile: string, bus: BusId): Promise<void>;
   stopRecording(): Promise<void>;
   retryHardware(target: Target): Promise<void>;
+  setStereo(stripId: number, params: StereoParams): Promise<void>;
   setDenoiseParams(stripId: number, params: DenoiseParams): Promise<void>;
   setCompParams(stripId: number, params: CompParams): Promise<void>;
   setEqParams(stripId: number, params: EqParams): Promise<void>;
@@ -175,6 +176,7 @@ function tauriIpc(): Ipc {
     recordBus: (profile, bus) => invoke("record_bus", { profile, bus }),
     stopRecording: () => invoke("stop_recording"),
     retryHardware: (target) => invoke("retry_hardware", { target }),
+    setStereo: (stripId, params) => invoke("set_stereo", { stripId, params }),
     setDenoiseParams: (stripId, params) => invoke("set_denoise_params", { stripId, params }),
     setCompParams: (stripId, params) => invoke("set_comp_params", { stripId, params }),
     setEqParams: (stripId, params) => invoke("set_eq_params", { stripId, params }),

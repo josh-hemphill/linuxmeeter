@@ -312,9 +312,20 @@ pub struct StripState {
     pub comp: CompParams,
     #[serde(default)]
     pub denoise: DenoiseParams,
+    #[serde(default)]
+    pub stereo: StereoParams,
     /// `default` so profiles written before the EQ existed still load.
     #[serde(default)]
     pub eq: EqParams,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StereoParams {
+    pub mono: bool,
+    pub swap: bool,
+    /// -100 (only left) to +100 (only right). Never boosts a channel.
+    pub balance: i16,
 }
 
 /// Opt-in speech suppression on a hardware input. Saving user intent
@@ -496,6 +507,7 @@ pub enum Target {
 /// Commands into the engine thread.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EngineCommand {
+    SetStereo { strip: StripId, params: StereoParams },
     /// Only the desktop save dialog can authorize a recording path.
     #[serde(skip)]
     StartRecording { profile: String, bus: BusId, path: std::path::PathBuf },
@@ -757,6 +769,7 @@ mod tests {
             gate: GateParams::default(),
             comp: CompParams::default(),
             denoise: Default::default(),
+            stereo: Default::default(),
             eq: EqParams::default(),
         }
     }

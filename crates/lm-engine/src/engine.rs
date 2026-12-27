@@ -393,6 +393,7 @@ impl Engine {
                 gate: GateParams::default(),
                 comp: CompParams::default(),
                 denoise: Default::default(),
+                stereo: Default::default(),
                 eq: EqParams::default(),
             });
             next_id += 1;
@@ -416,6 +417,7 @@ impl Engine {
                 gate: GateParams::default(),
                 comp: CompParams::default(),
                 denoise: Default::default(),
+                stereo: Default::default(),
                 eq: EqParams::default(),
             });
             next_id += 1;
@@ -953,6 +955,7 @@ impl Engine {
             gate: GateParams::default(),
             comp: CompParams::default(),
             denoise: Default::default(),
+            stereo: Default::default(),
             eq: EqParams::default(),
         };
         // Hardware strips are listed before virtual ones (as in the window),
@@ -1364,6 +1367,11 @@ impl Engine {
         self.set_props(&strip.control_node(), &params::filter_params(&pairs));
     }
 
+    fn apply_stereo(&self, strip: &StripState) {
+        let controls = crate::filterchain::stereo_controls(strip.stereo);
+        self.set_props(&strip.control_node(), &params::filter_params(&controls));
+    }
+
     fn apply_voice(&self, strip: &StripState) {
         if strip.kind == StripKind::Hardware && strip.denoise.enabled {
             let controls = crate::filterchain::voice_controls(strip.denoise);
@@ -1425,6 +1433,7 @@ impl Engine {
             self.apply_gain(Target::Strip { strip: s.id });
             self.apply_voice(s);
             self.apply_gate(s);
+            self.apply_stereo(s);
             self.apply_comp(s);
             self.apply_eq(s);
             self.apply_strip_mutes();
@@ -1574,6 +1583,15 @@ impl Engine {
                 }
                 self.sync_online();
                 self.send_state();
+            }
+            EngineCommand::SetStereo { strip, mut params } => {
+                params.balance = params.balance.clamp(-100, 100);
+                if let Some(s) = self.app.strips.iter_mut().find(|s| s.id == strip) {
+                    s.stereo = params;
+                    let node = s.control_node();
+                    self.set_props(&node, &params::filter_params(&crate::filterchain::stereo_controls(params)));
+                    self.send_state();
+                }
             }
             EngineCommand::SetDenoiseParams { strip, params } => {
                 let Some(s) = self.app.strips.iter_mut().find(|s| s.id == strip && s.kind == StripKind::Hardware) else { return };
