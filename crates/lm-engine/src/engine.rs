@@ -92,10 +92,10 @@ struct Engine {
     strip_taps: Vec<MeterTap>,
     bus_taps: Vec<MeterTap>,
     /// Taps before the DSP: a strip's input (gate/compressor display) and a
-    /// bus's summed mix (limiter display). Linked by `sync_pre_taps`.
+    /// bus's summed mix (limiter display). Linked by `sync_input_routes`.
     pre_strip_taps: HashMap<StripId, MeterTap>,
     pre_bus_taps: HashMap<BusId, MeterTap>,
-    pre_routes: HashSet<Route>,
+    input_routes: HashSet<Route>,
     /// Warning tones still playing.
     beeps: Vec<crate::beep::Beep>,
     /// Control-node name -> (global id, bound proxy): the Props target for
@@ -333,7 +333,9 @@ impl Engine {
         let saved = [last.as_str(), "Default"]
             .into_iter()
             .find_map(|n| Some((n.to_string(), crate::persist::load_profile(n)?)));
+        let recovering = crate::persist::quarantined(&last);
         if let Some((profile_name, p)) = saved {
+            let fallback = recovering && profile_name != last;
             self.install_rules(p.apps, &p.strips);
             self.app.strips = p.strips;
             self.app.buses = p.buses;
@@ -342,6 +344,9 @@ impl Engine {
             self.app.profile_name = profile_name;
             for s in &mut self.app.strips {
                 if s.kind == StripKind::Hardware {
+                    if fallback {
+                        s.mute = true;
+                    }
                     s.online = s
                         .hw_key
                         .as_deref()
@@ -387,7 +392,9 @@ impl Engine {
                 channels: None,
                 online: true,
                 gain_db: 0.0,
-                mute: false,
+                // A damaged profile may have required suppression. Never
+                // open the system's default mic on its behalf.
+                mute: recovering || crate::persist::quarantined("Default"),
                 solo: false,
                 routes: routes(&[BusId::B1]),
                 gate: GateParams::default(),
@@ -448,17 +455,6 @@ impl Engine {
             self.load_bus_module(&b);
         }
 
-        // Routing matrix.
-        for strip in &self.app.strips {
-            for (bus_id, on) in &strip.routes {
-                if *on {
-                    if let Some(b) = self.app.buses.iter().find(|b| b.id == *bus_id) {
-                        self.links.set_route(&strip.out_node(), &b.in_node(), true);
-                    }
-                }
-            }
-        }
-
         // Meter taps (linked through the same reconciler).
         for strip in &self.app.strips {
             match MeterTap::with_spectrum(self.core.clone(), &format!("s{}", strip.id), self.spectrum.clone()) {
@@ -482,7 +478,7 @@ impl Engine {
         }
 
         self.built = true;
-        self.sync_pre_taps();
+        self.sync_input_routes();
         self.reconcile();
         self.sync_online();
         if self.app.take_default_output {
@@ -501,7 +497,11 @@ impl Engine {
         self.app.blocked_mics.remove(&strip.id);
         let args = match (&strip.kind, &strip.hw_key) {
             // No target in the capture props: the engine links the device
-            // (and channel pair) to `.cap` itself — see sync_pre_taps.
+            // (and channel pair) to `.cap` itself — see sync_input_routes.
+            (StripKind::Hardware, _) if strip.denoise.invalid => {
+                self.app.blocked_mics.insert(strip.id, "Invalid voice settings. Edit the threshold or hold to reset".into());
+                return;
+            }
             (StripKind::Hardware, _) if strip.denoise.enabled => {
                 let Some(args) = crate::filterchain::voice_strip_args(&strip.node_base(), &strip.label, strip.denoise) else {
                     self.app.blocked_mics.insert(strip.id, "RNNoise LADSPA plug-in missing".into());
@@ -559,7 +559,7 @@ impl Engine {
         // Withhold the capture link until the replacement control node
         // has bound and received the saved controls, including mute.
         if strip.kind == StripKind::Hardware {
-            self.sync_pre_taps();
+            self.sync_input_routes();
             if let Some(s) = self.app.strips.iter_mut().find(|s| s.id == id) {
                 s.online = false;
             }
@@ -723,7 +723,7 @@ impl Engine {
         self.bus_taps.clear();
         self.pre_strip_taps.clear();
         self.pre_bus_taps.clear();
-        self.pre_routes.clear();
+        self.input_routes.clear();
         self.strip_modules.clear();
         self.app.blocked_mics.clear();
         self.bus_modules.clear();
@@ -777,7 +777,11 @@ impl Engine {
             .strips
             .iter()
             .zip(&self.app.strips)
-            .filter(|(new, old)| new.label != old.label || new.hw_key != old.hw_key || new.denoise.enabled != old.denoise.enabled)
+            .filter(|(new, old)| {
+                new.label != old.label || new.hw_key != old.hw_key
+                    || new.denoise.enabled != old.denoise.enabled
+                    || new.denoise.invalid != old.denoise.invalid
+            })
             .map(|(new, _)| new.id)
             .collect();
         let reload_buses: Vec<BusId> = p
@@ -787,16 +791,19 @@ impl Engine {
             .filter(|(new, old)| new.label != old.label || new.target_hw_key != old.target_hw_key)
             .map(|(new, _)| new.id)
             .collect();
+        // Reconciliation covers the whole matrix, even during a single
+        // reload. Withdraw *every* affected mic before any new route can
+        // see another strip's old, possibly unfiltered, module.
+        for strip in &self.app.strips {
+            if strip.kind == StripKind::Hardware && reload_strips.contains(&strip.id) {
+                self.nodes.remove(&strip.control_node());
+            }
+        }
+        self.sync_input_routes();
         self.app.strips = p.strips;
         self.app.buses = p.buses;
         self.app.profile_name = name;
         self.app.volume_device = p.volume_device.clone();
-        for strip in self.app.strips.clone() {
-            for b in &self.app.buses {
-                let on = strip.routes.get(&b.id).copied().unwrap_or(false);
-                self.links.set_route(&strip.out_node(), &b.in_node(), on);
-            }
-        }
         for id in &reload_strips {
             self.reload_strip(*id);
         }
@@ -813,7 +820,8 @@ impl Engine {
                 self.apply_all_for(&b.in_node());
             }
         }
-        self.sync_pre_taps();
+        self.sync_input_routes();
+        self.sync_online();
         if p.take_default_output != self.app.take_default_output {
             self.apply_default_output(p.take_default_output);
         }
@@ -970,11 +978,6 @@ impl Engine {
             StripKind::Virtual => self.app.strips.len(),
         };
         self.load_strip_module(&strip);
-        for b in &self.app.buses {
-            if on.contains(&b.id) {
-                self.links.set_route(&strip.out_node(), &b.in_node(), true);
-            }
-        }
         let Some(tap) = self.strip_tap(id) else {
             return;
         };
@@ -982,7 +985,7 @@ impl Engine {
             .set_route(&strip.out_node(), &tap.node_name.clone(), true);
         self.strip_taps.insert(at, tap);
         self.app.strips.insert(at, strip);
-        self.sync_pre_taps();
+        self.sync_input_routes();
         self.send_state();
         self.save_now();
     }
@@ -999,9 +1002,6 @@ impl Engine {
             false
         });
         self.schedule_apps();
-        for b in &self.app.buses {
-            self.links.set_route(&strip.out_node(), &b.in_node(), false);
-        }
         let tap = self.strip_taps.remove(at);
         self.links
             .set_route(&strip.out_node(), &tap.node_name, false);
@@ -1009,7 +1009,7 @@ impl Engine {
         self.nodes.remove(&strip.control_node());
         self.wanted_controls.remove(&strip.control_node());
         self.strip_modules.remove(&id); // unloads the module
-        self.sync_pre_taps();
+        self.sync_input_routes();
         if self.app.take_default_output && strip.kind == StripKind::Virtual {
             // The default output was (possibly) this strip: move it to the
             // next virtual strip, or hand it back to the hardware device.
@@ -1058,7 +1058,7 @@ impl Engine {
             s.routes.entry(id).or_insert(false);
         }
         self.app.buses.insert(at, b);
-        self.sync_pre_taps();
+        self.sync_input_routes();
         self.send_state();
         self.save_now();
     }
@@ -1071,7 +1071,6 @@ impl Engine {
         let b = self.app.buses.remove(at);
         for s in &mut self.app.strips {
             s.routes.insert(id, false);
-            self.links.set_route(&s.out_node(), &b.in_node(), false);
         }
         let tap = self.bus_taps.remove(at);
         self.links.set_route(&b.tap_node(), &tap.node_name, false);
@@ -1079,7 +1078,7 @@ impl Engine {
         self.nodes.remove(&b.in_node());
         self.wanted_controls.remove(&b.in_node());
         self.bus_modules.remove(&id);
-        self.sync_pre_taps();
+        self.sync_input_routes();
         self.send_state();
         self.save_now();
     }
@@ -1128,11 +1127,11 @@ impl Engine {
         }) && self.strip_modules.get(&s.id).is_some_and(LoadedModule::is_alive)
     }
 
-    /// Create/drop the pre-DSP taps and point them at the right sources:
+    /// Reconcile the routing matrix and its associated pre-DSP taps:
     /// a virtual strip's sink (its monitor ports), a hardware strip's
     /// device, and every strip routed into a bus. Diffed, so it is cheap to
     /// call after any change to strips, buses, devices or routes.
-    fn sync_pre_taps(&mut self) {
+    fn sync_input_routes(&mut self) {
         let strip_ids: HashSet<StripId> = self.app.strips.iter().map(|s| s.id).collect();
         let bus_ids: HashSet<BusId> = self.app.buses.iter().map(|b| b.id).collect();
         self.pre_strip_taps.retain(|id, _| strip_ids.contains(id));
@@ -1160,9 +1159,6 @@ impl Engine {
 
         let mut wanted: HashSet<Route> = HashSet::new();
         for s in &self.app.strips {
-            let Some(tap) = self.pre_strip_taps.get(&s.id) else {
-                continue;
-            };
             let source = match s.kind {
                 StripKind::Virtual => Some((s.node_base(), None)),
                 // A hardware strip's pre-tap meters the device channels the
@@ -1172,11 +1168,13 @@ impl Engine {
                 }
             };
             if let Some((source, pair)) = source {
-                wanted.insert(Route {
-                    out: source.clone(),
-                    input: tap.node_name.clone(),
-                    pair,
-                });
+                if let Some(tap) = self.pre_strip_taps.get(&s.id) {
+                    wanted.insert(Route {
+                        out: source.clone(),
+                        input: tap.node_name.clone(),
+                        pair,
+                    });
+                }
                 // The actual capture: the engine links the device's selected
                 // channel pair to the strip's `.cap` node (the capture stream
                 // does not autoconnect and is targetless, so the session manager never
@@ -1190,30 +1188,28 @@ impl Engine {
                 }
             }
         }
-        for b in &self.app.buses {
-            let Some(tap) = self.pre_bus_taps.get(&b.id) else {
+        // Do not depend on a meter having loaded to route actual audio.
+        for s in &self.app.strips {
+            if s.kind == StripKind::Hardware && !self.capture_ready(s) {
                 continue;
-            };
-            for s in self
-                .app
-                .strips
-                .iter()
-                .filter(|s| s.routes.get(&b.id).copied().unwrap_or(false))
-            {
-                wanted.insert(Route {
-                    out: s.out_node(),
-                    input: tap.node_name.clone(),
-                    pair: None,
-                });
+            }
+            for b in &self.app.buses {
+                if !s.routes.get(&b.id).copied().unwrap_or(false) {
+                    continue;
+                }
+                wanted.insert(Route { out: s.out_node(), input: b.in_node(), pair: None });
+                if let Some(tap) = self.pre_bus_taps.get(&b.id) {
+                    wanted.insert(Route { out: s.out_node(), input: tap.node_name.clone(), pair: None });
+                }
             }
         }
-        for route in self.pre_routes.difference(&wanted) {
+        for route in self.input_routes.difference(&wanted) {
             self.links.set_route_pair(&route.out, &route.input, route.pair, false);
         }
-        for route in wanted.difference(&self.pre_routes) {
+        for route in wanted.difference(&self.input_routes) {
             self.links.set_route_pair(&route.out, &route.input, route.pair, true);
         }
-        self.pre_routes = wanted;
+        self.input_routes = wanted;
         self.reconcile();
     }
 
@@ -1543,25 +1539,11 @@ impl Engine {
                 self.send_state();
             }
             EngineCommand::SetRoute { strip, bus, on } => {
-                let pair = self
-                    .app
-                    .strips
-                    .iter_mut()
-                    .find(|s| s.id == strip)
-                    .map(|s| {
+                if self.app.buses.iter().any(|b| b.id == bus) {
+                    if let Some(s) = self.app.strips.iter_mut().find(|s| s.id == strip) {
                         s.routes.insert(bus, on);
-                        s.out_node()
-                    })
-                    .zip(
-                        self.app
-                            .buses
-                            .iter()
-                            .find(|b| b.id == bus)
-                            .map(|b| b.in_node()),
-                    );
-                if let Some((out, into)) = pair {
-                    self.links.set_route(&out, &into, on);
-                    self.sync_pre_taps();
+                        self.sync_input_routes();
+                    }
                 }
                 self.send_state();
             }
@@ -1595,8 +1577,8 @@ impl Engine {
             }
             EngineCommand::SetDenoiseParams { strip, params } => {
                 let Some(s) = self.app.strips.iter_mut().find(|s| s.id == strip && s.kind == StripKind::Hardware) else { return };
-                let rebuild = s.denoise.enabled != params.enabled;
-                s.denoise = params.normalized();
+                let rebuild = s.denoise.enabled != params.enabled || s.denoise.invalid;
+                s.denoise = lm_protocol::DenoiseParams { invalid: false, ..params.normalized() };
                 if rebuild {
                     self.reload_strip(strip);
                 } else if let Some(s) = self.app.strips.iter().find(|s| s.id == strip) {
@@ -1662,7 +1644,7 @@ impl Engine {
                 // pair only changes which links the LinkManager makes — no
                 // module reload needed.
                 self.sync_online();
-                self.sync_pre_taps();
+                self.sync_input_routes();
                 self.send_state();
                 self.save_now();
             }
@@ -2119,7 +2101,7 @@ fn session(
         bus_taps: Vec::new(),
         pre_strip_taps: HashMap::new(),
         pre_bus_taps: HashMap::new(),
-        pre_routes: HashSet::new(),
+        input_routes: HashSet::new(),
         beeps: Vec::new(),
         nodes: HashMap::new(),
         wanted_controls: HashSet::new(),
@@ -2179,7 +2161,7 @@ fn session(
                                     e.nodes.insert(name.clone(), (global.id, node));
                                     e.apply_all_for(&name);
                                     if e.built && name.ends_with(".cap") {
-                                        e.sync_pre_taps();
+                                        e.sync_input_routes();
                                     }
                                 }
                             }
@@ -2318,7 +2300,7 @@ fn session(
                         e.nodes.remove(&name);
                     }
                     if e.built && name.ends_with(".cap") {
-                        e.sync_pre_taps();
+                        e.sync_input_routes();
                     }
                     let changed = e.sync_online();
                     if e.built {

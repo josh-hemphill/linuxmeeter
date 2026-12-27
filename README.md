@@ -92,8 +92,8 @@ See [Voice, routing and recording](docs/voice-and-routing.md) for optional RNNoi
 ### Control
 
 - **Profiles** — switch, save as new and delete from the menu in the top bar
-  or the tray. Profiles with the same strips switch without interrupting
-  audio. Everything persists to `~/.config/linuxmeeter/` (TOML,
+  or the tray. Same-layout profiles reuse the running graph. Changing a
+  device, label or voice suppression mode briefly rebuilds the affected channel. Everything persists to `~/.config/linuxmeeter/` (TOML,
   hand-editable)
 
   ![Profile menu](docs/screenshot-profiles.png)

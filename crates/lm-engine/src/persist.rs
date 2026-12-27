@@ -115,6 +115,11 @@ pub fn load_profile(name: &str) -> Option<Profile> {
     }
 }
 
+/// A quarantined file means the fallback mixer cannot infer mic intent.
+pub(crate) fn quarantined(name: &str) -> bool {
+    config_dir().join("profiles").join(format!("{name}.toml.damaged")).exists()
+}
+
 pub fn save_profile(name: &str, profile: &Profile) -> io::Result<()> {
     let dir = config_dir().join("profiles");
     fs::create_dir_all(&dir)?;
@@ -297,8 +302,6 @@ mod tests {
         assert_eq!(p.buses[3].target_hw_key, None, "B buses have no device");
     }
 
-    /// Solo is a live performance state. Restoring it would leave the user
-    /// silently muted on every other strip after a restart.
     #[test]
     fn voice_settings_round_trip_without_activating_virtual_strips() {
         let mut p = profile(vec![strip(1, StripKind::Hardware), strip(2, StripKind::Virtual)]);
@@ -308,7 +311,7 @@ mod tests {
         let old: Profile = legacy.try_into().unwrap();
         assert!(!old.strips[0].denoise.enabled);
         for strip in &mut p.strips {
-            strip.denoise = lm_protocol::DenoiseParams { enabled: true, threshold_pct: 60, hold_ms: 842 };
+            strip.denoise = lm_protocol::DenoiseParams { enabled: true, threshold_pct: 60, hold_ms: 842, ..Default::default() };
         }
         let mut restored: Profile = toml::from_str(&profile_toml(&p).unwrap()).unwrap();
         sanitize(&mut restored);
@@ -318,6 +321,31 @@ mod tests {
         assert!(!restored.strips[1].denoise.enabled);
     }
 
+    #[test]
+    fn malformed_voice_tables_survive_autosave_as_blocked() {
+        let mut p = profile(vec![strip(1, StripKind::Hardware)]);
+        p.strips[0].denoise.enabled = true;
+        let text = profile_toml(&p).unwrap();
+        for (field, replacement) in [
+            ("thresholdPct = 60", "thresholdPct = 300"),
+            ("thresholdPct = 60", "thresholdPct = 60.5"),
+            ("holdMs = 250", "holdMs = -1"),
+            ("holdMs = 250", "holdMs = 'bad'"),
+            ("enabled = true", ""),
+            ("enabled = true", "enabled = 'yes'"),
+        ] {
+            let damaged = text.replacen(field, replacement, 1);
+            assert_ne!(text, damaged);
+            let mut restored: Profile = toml::from_str(&damaged).unwrap();
+            sanitize(&mut restored);
+            let saved: Profile = toml::from_str(&profile_toml(&restored).unwrap()).unwrap();
+            let voice = saved.strips[0].denoise;
+            assert!(voice.enabled && voice.invalid, "{replacement}");
+        }
+    }
+
+    /// Solo is a live performance state. Restoring it would leave the user
+    /// silently muted on every other strip after a restart.
     #[test]
     fn sanitize_clears_solo() {
         let mut s = strip(1, StripKind::Virtual);

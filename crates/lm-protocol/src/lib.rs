@@ -310,7 +310,7 @@ pub struct StripState {
     pub routes: BTreeMap<BusId, bool>,
     pub gate: GateParams,
     pub comp: CompParams,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_voice_slot")]
     pub denoise: DenoiseParams,
     #[serde(default)]
     pub stereo: StereoParams,
@@ -331,16 +331,35 @@ pub struct StereoParams {
 /// Opt-in speech suppression on a hardware input. Saving user intent
 /// separately from graph availability prevents a missing plug-in opening a mic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 pub struct DenoiseParams {
     pub enabled: bool,
     pub threshold_pct: u8,
     pub hold_ms: u16,
+    /// Persist the block across autosaves until an explicit local edit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invalid: bool,
+}
+
+// Absent on legacy strips means off. A present but unreadable table must
+// never discard the entire profile and open the default, unfiltered mic.
+// Only saved strip state is tolerant. Explicit control commands stay typed.
+fn read_voice_slot<'de, D: serde::Deserializer<'de>>(d: D) -> Result<DenoiseParams, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Slot {
+        Valid(DenoiseParams),
+        Invalid(serde::de::IgnoredAny),
+    }
+    match Slot::deserialize(d)? {
+        Slot::Valid(p) if !p.invalid => Ok(p.normalized()),
+        _ => Ok(DenoiseParams { enabled: true, invalid: true, ..Default::default() }),
+    }
 }
 
 impl Default for DenoiseParams {
     fn default() -> Self {
-        Self { enabled: false, threshold_pct: 60, hold_ms: 250 }
+        Self { enabled: false, threshold_pct: 60, hold_ms: 250, invalid: false }
     }
 }
 

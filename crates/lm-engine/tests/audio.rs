@@ -46,6 +46,8 @@ fn require_private_daemon() {
 }
 
 struct State {
+    // Keep short-lived links too. Serial numbers survive global ID reuse.
+    seen_links: Vec<(u64, u64)>,
     model: GraphModel,
     links: LinkManager,
     /// Node names we want proxies for, so params can be written to them.
@@ -80,6 +82,7 @@ impl Rig {
         let registry = core.get_registry_rc().expect("registry");
 
         let state = Rc::new(RefCell::new(State {
+            seen_links: vec![],
             model: GraphModel::default(),
             links: LinkManager::default(),
             wanted: HashSet::new(),
@@ -122,6 +125,10 @@ impl Rig {
                         ObjectType::Link => {
                             let Some(props) = global.props else { return };
                             if let Some(l) = parse::link(global.id, props) {
+                                let serial = |id| s.model.nodes.get(&id).map(|node| node.serial);
+                                if let (Some(out), Some(input)) = (serial(l.output_node), serial(l.input_node)) {
+                                    s.seen_links.push((out, input));
+                                }
                                 s.model.links.insert(global.id, l);
                             }
                         }
@@ -425,7 +432,7 @@ fn optional_stereo_voice_filter_loads_and_processes() {
         return;
     }
     use lm_engine::filterchain::{voice_controls, voice_strip_args};
-    let p = lm_protocol::DenoiseParams { enabled: true, threshold_pct: 0, hold_ms: 842 };
+    let p = lm_protocol::DenoiseParams { enabled: true, threshold_pct: 0, hold_ms: 842, ..Default::default() };
     let mut rig = Rig::new();
     let cap = "lm.strip.test.cap";
     rig.want_control(cap);
@@ -1363,10 +1370,13 @@ fn voice_switch_is_local_to_the_mic_and_never_falls_back() {
     let old = serial(&mic.control_node()).unwrap();
     assert_eq!(rig.link_count("external.mic", &mic.control_node()), 2);
 
-    let voice = DenoiseParams { enabled: true, hold_ms: 842, threshold_pct: 60 };
+    let voice = DenoiseParams { enabled: true, hold_ms: 842, threshold_pct: 60, ..Default::default() };
     e.send(EngineCommand::SetDenoiseParams { strip: 1, params: voice });
     e.wait("voice preference", |s| s.strips[0].denoise == voice);
     rig.settle(600);
+    if provider_absent() {
+        assert!(e.state.blocked_mics.contains_key(&1), "must exercise the missing-provider path");
+    }
     if e.state.blocked_mics.contains_key(&1) {
         assert!(std::env::var_os("LM_TEST_RNNOISE").is_none(), "expected the test provider");
         assert!(!e.state.strips[0].online);
@@ -1437,6 +1447,237 @@ fn recording_uses_only_the_selected_bus_and_finishes_on_profile_switch() {
     assert_eq!(&bytes[..4], b"RIFF");
     assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize, bytes.len() - 44);
     assert!(bytes.len() > 48000 && bytes[44..].iter().any(|&v| v != 0));
+    e.stop();
+    clear_config();
+}
+
+#[test]
+#[ignore = "private test server only"]
+fn voice_switch_never_connects_either_old_dry_output_to_the_new_bus() {
+    use lm_protocol::{BusId, EngineCommand};
+    clear_config();
+    let mut rig = Rig::new();
+    let mut bus = bus_a1();
+    bus.id = BusId::B1;
+    bus.target_hw_key = None;
+    let mut mics = vec![strip(1), strip(2)];
+    for mic in &mut mics {
+        let name = format!("external.mic{}", mic.id);
+        rig.tone(&name, 550., 0.1);
+        mic.kind = StripKind::Hardware;
+        mic.hw_key = Some(name);
+    }
+    rig.settle(300);
+    let mut p = lm_engine::persist::Profile {
+        apps: Default::default(),
+        volume_device: None,
+        take_default_output: false,
+        strips: mics,
+        buses: vec![bus.clone()],
+    };
+    lm_engine::persist::save_profile("Default", &p).unwrap();
+    for s in &mut p.strips {
+        s.denoise.enabled = true;
+        s.routes.insert(bus.id, true);
+    }
+    lm_engine::persist::save_profile("Voice", &p).unwrap();
+    lm_engine::persist::save_profile("Also voice", &p).unwrap();
+    let mut e = RunningEngine::start();
+    e.wait("both mics live", |s| {
+        s.strips.iter().all(|m| m.online) && s.buses[0].online
+    });
+    rig.settle(400);
+    let serial = |name: &str| rig.state.borrow().model.node_by_name(name).unwrap().serial;
+    let old: Vec<_> = p.strips.iter().map(|s| serial(&s.out_node())).collect();
+    let target = serial(&bus.in_node());
+    for mic in &p.strips {
+        assert_eq!(
+            rig.link_count(mic.hw_key.as_ref().unwrap(), &mic.control_node()),
+            2
+        );
+        assert_eq!(rig.link_count(&mic.out_node(), &bus.in_node()), 0);
+    }
+    e.send(EngineCommand::LoadProfile {
+        name: "Voice".into(),
+    });
+    e.wait("switch", |s| s.profile_name == "Voice");
+    rig.settle(500);
+    for id in old {
+        assert!(
+            !rig.state.borrow().seen_links.contains(&(id, target)),
+            "transient dry link from {id} to {target}"
+        );
+    }
+    if std::env::var_os("LM_TEST_RNNOISE").is_some() {
+        e.wait("both replacement filters", |s| {
+            s.strips.iter().all(|m| m.online)
+        });
+        for mic in &p.strips {
+            assert_eq!(rig.link_count(&mic.out_node(), &bus.in_node()), 2);
+        }
+    } else if provider_absent() {
+        assert_eq!(e.state.blocked_mics.len(), 2);
+        e.send(EngineCommand::LoadProfile {
+            name: "Also voice".into(),
+        });
+        e.wait("another blocked profile", |s| {
+            s.profile_name == "Also voice"
+        });
+        assert_eq!(e.state.blocked_mics.len(), 2);
+        assert!(e.state.strips.iter().all(|s| !s.online));
+    }
+    e.stop();
+    clear_config();
+}
+
+fn provider_absent() -> bool {
+    std::env::var_os("LINUXMEETER_RNNOISE_DIR")
+        .is_some_and(|dir| !std::path::Path::new(&dir).exists())
+}
+
+#[test]
+#[ignore = "private test server only"]
+fn voice_switch_malformed_settings_block_only_the_affected_mic_at_startup() {
+    use lm_protocol::{DenoiseParams, EngineCommand};
+    let dir = clear_config();
+    let mut rig = Rig::new();
+    rig.tone("external.mic", 550., 0.1);
+    rig.settle(250);
+    let mut mic = strip(1);
+    mic.kind = StripKind::Hardware;
+    mic.hw_key = Some("external.mic".into());
+    mic.denoise.enabled = true;
+    mic.routes.insert(bus_a1().id, true);
+    let p = lm_engine::persist::Profile {
+        apps: Default::default(),
+        volume_device: None,
+        take_default_output: false,
+        strips: vec![mic.clone(), strip(2)],
+        buses: vec![bus_a1()],
+    };
+    lm_engine::persist::save_profile("Default", &p).unwrap();
+    let path = dir.join("profiles/Default.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        path,
+        text.replace("thresholdPct = 60", "thresholdPct = 300"),
+    )
+    .unwrap();
+    let mut e = RunningEngine::start();
+    e.wait("unaffected strip", |s| s.strips[1].online);
+    assert!(e.state.blocked_mics[&1].contains("Invalid"));
+    assert!(e.state.strips[0].denoise.enabled);
+    assert!(!e.state.strips[0].online);
+    rig.settle(400);
+    assert!(!rig.node_exists(&mic.control_node()));
+    e.send(EngineCommand::SetDenoiseParams {
+        strip: 1,
+        params: DenoiseParams {
+            enabled: true,
+            hold_ms: 310,
+            ..Default::default()
+        },
+    });
+    e.wait("explicit repair", |s| !s.strips[0].denoise.invalid);
+    assert!(e.state.strips[0].denoise.enabled);
+    if provider_absent() {
+        assert!(e.state.blocked_mics[&1].contains("missing"));
+    } else if std::env::var_os("LM_TEST_RNNOISE").is_some() {
+        e.wait("repaired filter", |s| s.strips[0].online);
+    }
+    e.stop();
+    clear_config();
+}
+
+#[test]
+#[ignore = "private test server only"]
+fn separate_voice_chat_and_clips() {
+    use lm_protocol::{BusId, EngineCommand, Target};
+    clear_config();
+    let mut rig = Rig::new();
+    let mut inputs = [strip(1), strip(2), strip(3), strip(4)];
+    let sources = [
+        "lm.test.firstmic",
+        "lm.test.secondmic",
+        "lm.test.chat",
+        "lm.test.clips",
+    ];
+    let expected = [
+        [false, true, true],
+        [false, true, true],
+        [true, false, false],
+        [false, false, true],
+    ];
+    let mut buses = [bus_a1(), bus_a1(), bus_a1()];
+    buses[1].id = BusId::B1;
+    buses[2].id = BusId::B2;
+    for b in &mut buses[1..] {
+        b.target_hw_key = None;
+        b.label = format!("{:?}", b.id);
+    }
+    for (i, s) in inputs.iter_mut().enumerate() {
+        rig.tone(sources[i], [330., 550., 770., 990.][i], 0.1);
+        s.label = sources[i].to_string();
+        s.mute = true;
+        if i < 2 {
+            s.kind = StripKind::Hardware;
+            s.hw_key = Some(sources[i].into());
+        }
+        for (j, b) in buses.iter().enumerate() {
+            s.routes.insert(b.id, expected[i][j]);
+        }
+    }
+    rig.settle(400);
+    let profile = lm_engine::persist::Profile {
+        apps: Default::default(),
+        volume_device: None,
+        take_default_output: false,
+        strips: inputs.to_vec(),
+        buses: buses.to_vec(),
+    };
+    lm_engine::persist::save_profile("Default", &profile).unwrap();
+    let mut e = RunningEngine::start();
+    e.wait("all strips and buses", |state| {
+        state.strips.iter().all(|s| s.online) && state.buses.iter().all(|b| b.online)
+    });
+    rig.settle(500);
+    for i in 2..4 {
+        rig.route(sources[i], &inputs[i].node_base(), true);
+    }
+    let meters = buses
+        .each_ref()
+        .map(|b| rig.tap(&format!("test{:?}", b.id), &b.tap_node()));
+    rig.settle(500);
+    for (i, s) in inputs.iter().enumerate() {
+        for (j, b) in buses.iter().enumerate() {
+            assert_eq!(
+                rig.link_count(&s.out_node(), &b.in_node()),
+                if expected[i][j] { 2 } else { 0 }
+            );
+        }
+        let target = Target::Strip { strip: s.id };
+        e.send(EngineCommand::SetMute {
+            target,
+            mute: false,
+        });
+        e.wait("live input", |state| !state.strips[i].mute);
+        rig.settle(400);
+        for tap in &meters {
+            tap.drain();
+        }
+        rig.settle(500);
+        let peaks = meters.each_ref().map(|tap| tap.drain()[0]);
+        println!("{} -> A1/B1/B2 peaks in dBFS {:?}", sources[i], peaks);
+        for (j, v) in peaks.into_iter().enumerate() {
+            if expected[i][j] {
+                assert!((v + 20.).abs() < 2., "wanted source {i} bus {j}, {v}");
+            } else {
+                assert!(v < -75., "leak source {i} bus {j}, {v}");
+            }
+        }
+        e.send(EngineCommand::SetMute { target, mute: true });
+        e.wait("input muted", |state| state.strips[i].mute);
+    }
     e.stop();
     clear_config();
 }

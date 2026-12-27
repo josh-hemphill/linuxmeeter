@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn voice_is_fully_wet_stereo_before_dynamics() {
         use lm_protocol::DenoiseParams;
-        let p = DenoiseParams { enabled: true, threshold_pct: 60, hold_ms: 842 };
+        let p = DenoiseParams { enabled: true, threshold_pct: 60, hold_ms: 842, ..Default::default() };
         let args = parse(&voice_args("lm.strip.1", "Mic", p, "/test/provider.so"));
         assert_eq!(args["audio.rate"], 48000);
         assert_eq!(args["capture.props"]["node.autoconnect"], false);
