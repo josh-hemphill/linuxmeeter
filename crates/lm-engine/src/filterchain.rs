@@ -110,6 +110,24 @@ const LV2_COMP: &str = "http://lsp-plug.in/plugins/lv2/compressor_stereo";
 const LV2_EQ: &str = "http://lsp-plug.in/plugins/lv2/para_equalizer_x16_stereo";
 const LV2_LIMITER: &str = "http://lsp-plug.in/plugins/lv2/limiter_stereo";
 
+fn strip_graph() -> serde_json::Value {
+    json!({
+    "nodes": [
+        { "type": "lv2", "name": "gate", "plugin": LV2_GATE },
+        { "type": "lv2", "name": "comp", "plugin": LV2_COMP },
+        { "type": "lv2", "name": "eq",   "plugin": LV2_EQ },
+    ],
+    "links": [
+        { "output": "gate:out_l", "input": "comp:in_l" },
+        { "output": "gate:out_r", "input": "comp:in_r" },
+        { "output": "comp:out_l", "input": "eq:in_l" },
+        { "output": "comp:out_r", "input": "eq:in_r" },
+    ],
+    "inputs":  [ "gate:in_l", "gate:in_r" ],
+    "outputs": [ "eq:out_l", "eq:out_r" ],
+})
+}
+
 /// Module args for a virtual input strip: an `Audio/Sink` other apps play
 /// into, processed through gate → comp → EQ.
 ///
@@ -135,21 +153,7 @@ pub fn virtual_strip_args(sink_name: &str, label: &str, autoconnect_output: bool
     json!({
         "node.description": label,
         "media.name": label,
-        "filter.graph": {
-            "nodes": [
-                { "type": "lv2", "name": "gate", "plugin": LV2_GATE },
-                { "type": "lv2", "name": "comp", "plugin": LV2_COMP },
-                { "type": "lv2", "name": "eq",   "plugin": LV2_EQ },
-            ],
-            "links": [
-                { "output": "gate:out_l", "input": "comp:in_l" },
-                { "output": "gate:out_r", "input": "comp:in_r" },
-                { "output": "comp:out_l", "input": "eq:in_l" },
-                { "output": "comp:out_r", "input": "eq:in_r" },
-            ],
-            "inputs":  [ "gate:in_l", "gate:in_r" ],
-            "outputs": [ "eq:out_l", "eq:out_r" ],
-        },
+        "filter.graph": strip_graph(),
         "capture.props": {
             "node.name": sink_name,
             "node.description": label,
@@ -179,21 +183,7 @@ pub fn hardware_strip_args(strip_name: &str, label: &str) -> String {
     json!({
         "node.description": label,
         "media.name": label,
-        "filter.graph": {
-            "nodes": [
-                { "type": "lv2", "name": "gate", "plugin": LV2_GATE },
-                { "type": "lv2", "name": "comp", "plugin": LV2_COMP },
-                { "type": "lv2", "name": "eq",   "plugin": LV2_EQ },
-            ],
-            "links": [
-                { "output": "gate:out_l", "input": "comp:in_l" },
-                { "output": "gate:out_r", "input": "comp:in_r" },
-                { "output": "comp:out_l", "input": "eq:in_l" },
-                { "output": "comp:out_r", "input": "eq:in_r" },
-            ],
-            "inputs":  [ "gate:in_l", "gate:in_r" ],
-            "outputs": [ "eq:out_l", "eq:out_r" ],
-        },
+        "filter.graph": strip_graph(),
         "capture.props": {
             "node.name": format!("{strip_name}.cap"),
             "node.description": format!("{label} (capture)"),
@@ -423,6 +413,14 @@ mod tests {
         assert_eq!(v["playback.props"]["node.name"], "lm.bus.b1");
         assert_eq!(v["playback.props"]["media.class"], "Audio/Source");
         assert!(v["playback.props"].get("target.object").is_none());
+    }
+
+    #[test]
+    fn hardware_and_virtual_share_the_default_dsp() {
+        let hw = parse(&hardware_strip_args("lm.strip.1", "Mic"));
+        let sink = parse(&virtual_strip_args("lm.strip.2", "Apps", false));
+        assert_eq!(hw["filter.graph"], sink["filter.graph"]);
+        assert!(hw["capture.props"].get("target.object").is_none());
     }
 
     #[test]
