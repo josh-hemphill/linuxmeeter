@@ -6,6 +6,7 @@
 //! pods for volume/mute/DSP params, and the 30 Hz meter drain.
 
 use std::cell::{Cell, RefCell};
+mod studio;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
@@ -80,6 +81,7 @@ fn stream_key(n: &NodeInfo) -> Option<StreamKey> {
 const RESTORE_WINDOW: Duration = Duration::from_secs(60);
 
 struct Engine {
+    studio: studio::Runtime,
     recording: Option<crate::recording::Recording>,
     context: ContextRc,
     core: CoreRc,
@@ -220,14 +222,21 @@ impl Engine {
         self.refresh_devices();
         self.refresh_profiles();
         self.dirty = true;
-        let _ = self.evt_tx.send(EngineEvent::State(self.app.clone()));
+        let _ = self
+            .evt_tx
+            .send(EngineEvent::State(Box::new(self.app.clone())));
     }
 
     fn save_now(&mut self) {
+        if self.app.studio.exact {
+            self.dirty = false;
+            return;
+        }
         if !self.built {
             return;
         }
         let profile = crate::persist::Profile {
+            studio: self.app.studio.settings.clone(),
             apps: self.app_rules.clone(),
             take_default_output: self.app.take_default_output,
             volume_device: self.app.volume_device.clone(),
@@ -336,6 +345,7 @@ impl Engine {
         let recovering = crate::persist::quarantined(&last);
         if let Some((profile_name, p)) = saved {
             let fallback = recovering && profile_name != last;
+            self.app.studio.settings = p.studio;
             self.install_rules(p.apps, &p.strips);
             self.app.strips = p.strips;
             self.app.buses = p.buses;
@@ -447,6 +457,7 @@ impl Engine {
 
     /// Loads modules, routes, and taps for whatever `self.app` describes.
     fn finish_build(&mut self) {
+        self.reset_studio();
         // Load modules.
         for strip in self.app.strips.clone() {
             self.load_strip_module(&strip);
@@ -512,6 +523,11 @@ impl Engine {
             (StripKind::Hardware, _) => hardware_strip_args(&strip.node_base(), &strip.label),
             (StripKind::Virtual, _) => virtual_strip_args(&strip.node_base(), &strip.label, false),
         };
+        let args = if self.app.studio.settings.deess.contains(&strip.id) {
+            crate::filterchain::deesser(args)
+        } else {
+            args
+        };
         match LoadedModule::load(&self.context, "libpipewire-module-filter-chain", &args) {
             Ok(m) => {
                 self.strip_modules.insert(strip.id, m);
@@ -533,6 +549,15 @@ impl Engine {
 
     fn load_bus_module(&mut self, b: &BusState) {
         let args = bus_graph(&b.node_base(), &b.label, b.id.is_hardware());
+        let delay = self
+            .app
+            .studio
+            .settings
+            .delays
+            .get(&b.id)
+            .copied()
+            .unwrap_or_default();
+        let args = crate::filterchain::delayed(args, delay, b.mute);
         match LoadedModule::load(&self.context, "libpipewire-module-filter-chain", &args) {
             Ok(m) => {
                 self.bus_modules.insert(b.id, m);
@@ -551,6 +576,7 @@ impl Engine {
     /// device). Node names stay identical, so the LinkManager's desired routes
     /// and the meter tap re-link automatically as the new ports appear.
     fn reload_strip(&mut self, id: StripId) {
+        self.reset_studio();
         let Some(strip) = self.app.strips.iter().find(|s| s.id == id).cloned() else {
             return;
         };
@@ -570,7 +596,10 @@ impl Engine {
     }
 
     fn reload_bus(&mut self, id: BusId) {
-        if self.app.recording == Some(id) { self.stop_recording(); }
+        self.reset_studio();
+        if self.app.studio.recording_buses.contains(&id) {
+            self.stop_recording();
+        }
         let Some(b) = self.app.buses.iter().find(|b| b.id == id).cloned() else {
             return;
         };
@@ -737,6 +766,8 @@ impl Engine {
     /// differ are reloaded), so audio keeps flowing. Otherwise the mixer is
     /// rebuilt.
     fn apply_profile(&mut self, name: String, mut p: crate::persist::Profile) {
+        self.reset_studio();
+        let previous = std::mem::replace(&mut self.app.studio.settings, p.studio);
         self.stop_recording();
         self.install_rules(p.apps, &p.strips);
         let same_layout = p.strips.len() == self.app.strips.len()
@@ -781,6 +812,10 @@ impl Engine {
                 new.label != old.label || new.hw_key != old.hw_key
                     || new.denoise.enabled != old.denoise.enabled
                     || new.denoise.invalid != old.denoise.invalid
+                    || previous.talk.contains(&old.id)
+                        != self.app.studio.settings.talk.contains(&new.id)
+                    || previous.deess.contains(&old.id)
+                        != self.app.studio.settings.deess.contains(&new.id)
             })
             .map(|(new, _)| new.id)
             .collect();
@@ -788,7 +823,12 @@ impl Engine {
             .buses
             .iter()
             .zip(&self.app.buses)
-            .filter(|(new, old)| new.label != old.label || new.target_hw_key != old.target_hw_key)
+            .filter(|(new, old)| {
+                new.label != old.label
+                    || new.target_hw_key != old.target_hw_key
+                    || previous.delays.contains_key(&old.id)
+                    || self.app.studio.settings.delays.contains_key(&new.id)
+            })
             .map(|(new, _)| new.id)
             .collect();
         // Reconciliation covers the whole matrix, even during a single
@@ -833,15 +873,20 @@ impl Engine {
         let Some(name) = lm_protocol::clean_profile_name(name) else {
             return;
         };
-        if !self.built || name == self.app.profile_name {
+        if !self.built || (name == self.app.profile_name && !self.app.studio.exact) {
             return;
         }
         self.stop_recording();
         self.save_now();
+        self.reset_studio();
+        let preview = std::mem::take(&mut self.app.studio.exact);
         match crate::persist::load_profile(&name) {
             Some(mut p) => {
-                crate::persist::carry_virtual_gains(&mut p, &self.app.strips);
-                crate::persist::carry_bus_targets(&mut p, &self.app.buses);
+                // A preview must not rewrite a regular profile's devices or levels.
+                if !preview {
+                    crate::persist::carry_virtual_gains(&mut p, &self.app.strips);
+                    crate::persist::carry_bus_targets(&mut p, &self.app.buses);
+                }
                 self.apply_profile(name, p)
             }
             None => {
@@ -890,6 +935,7 @@ impl Engine {
     }
 
     fn add_strip(&mut self, kind: StripKind, hw_key: Option<String>) {
+        self.reset_studio();
         if self.app.strips.len() >= MAX_STRIPS {
             return;
         }
@@ -991,10 +1037,14 @@ impl Engine {
     }
 
     fn remove_strip(&mut self, id: StripId) {
+        self.reset_studio();
         let Some(at) = self.app.strips.iter().position(|s| s.id == id) else {
             return;
         };
         let strip = self.app.strips.remove(at);
+        self.app.studio.settings.talk.retain(|&i| i != id);
+        self.app.studio.settings.deess.retain(|&i| i != id);
+        self.app.studio.settings.pads.clear();
         self.app.blocked_mics.remove(&id);
         self.app_rules.retain(|name, dest| {
             if *dest != id { return true }
@@ -1022,6 +1072,7 @@ impl Engine {
     }
 
     fn add_bus(&mut self, hardware: bool) {
+        self.reset_studio();
         let Some(id) = BusId::ALL
             .into_iter()
             .find(|id| id.is_hardware() == hardware && !self.app.buses.iter().any(|b| b.id == *id))
@@ -1053,11 +1104,16 @@ impl Engine {
     }
 
     fn remove_bus(&mut self, id: BusId) {
-        if self.app.recording == Some(id) { self.stop_recording(); }
+        self.reset_studio();
+        if self.app.studio.recording_buses.contains(&id) {
+            self.stop_recording();
+        }
         let Some(at) = self.app.buses.iter().position(|b| b.id == id) else {
             return;
         };
         let b = self.app.buses.remove(at);
+        self.app.studio.settings.delays.remove(&id);
+        self.app.studio.settings.pads.clear();
         for s in &mut self.app.strips {
             s.routes.remove(&id);
         }
@@ -1085,7 +1141,7 @@ impl Engine {
                 StripKind::Hardware => {
                     s.hw_key
                         .as_deref()
-                        .is_some_and(|k| self.model.node_by_name(k).is_some())
+                        .is_some_and(|k| Self::safe_input(k) && self.model.node_by_name(k).is_some())
                         && self.nodes.contains_key(&s.control_node())
                         && self.strip_modules.get(&s.id).is_some_and(LoadedModule::is_alive)
                         && self.model.node_by_name(&s.control_node()).is_some()
@@ -1107,6 +1163,14 @@ impl Engine {
             }
         }
         changed
+    }
+
+    fn safe_input(key: &str) -> bool {
+        !key.is_empty()
+            && !key.ends_with(".monitor")
+            && !["lm.bus.", "lm.strip.", "lm.session."]
+                .iter()
+                .any(|p| key.starts_with(p))
     }
 
     fn capture_ready(&self, s: &StripState) -> bool {
@@ -1153,7 +1217,7 @@ impl Engine {
                 // A hardware strip's pre-tap meters the device channels the
                 // strip actually captures.
                 StripKind::Hardware => {
-                    s.hw_key.clone().map(|k| (k, s.channels.map(|c| (c[0], c[1]))))
+                    s.hw_key.clone().filter(|k| Self::safe_input(k)).map(|k| (k, s.channels.map(|c| (c[0], c[1]))))
                 }
             };
             if let Some((source, pair)) = source {
@@ -1168,7 +1232,11 @@ impl Engine {
                 // channel pair to the strip's `.cap` node (the capture stream
                 // does not autoconnect and is targetless, so the session manager never
                 // links a default pair over ours).
-                if s.kind == StripKind::Hardware && self.capture_ready(s) {
+                if s.kind == StripKind::Hardware
+                    && self.capture_ready(s)
+                    && (!self.app.studio.settings.talk.contains(&s.id)
+                        || self.app.studio.transmitting)
+                {
                     wanted.insert(Route {
                         out: source,
                         input: s.control_node(),
@@ -1223,7 +1291,15 @@ impl Engine {
             let Some(target) = &b.target_hw_key else { continue };
             let pcm = self.pcm_seen.get(target).copied().or_else(|| pcm_device_from_name(target));
             if !b.id.is_hardware() { continue; }
-            if let Some(sink) = resolve_sink(target, pcm, &sinks) {
+            let sink = if self.app.studio.exact {
+                sinks
+                    .iter()
+                    .any(|(n, _)| *n == target)
+                    .then(|| target.clone())
+            } else {
+                resolve_sink(target, pcm, &sinks)
+            };
+            if let Some(sink) = sink {
                 want.insert(
                     b.id,
                     Route {
@@ -1330,7 +1406,9 @@ impl Engine {
     fn apply_strip_mutes(&self) {
         let any_solo = self.app.strips.iter().any(|s| s.solo);
         for s in &self.app.strips {
-            let effective = s.mute || (any_solo && !s.solo);
+            let effective = s.mute
+                || (any_solo && !s.solo)
+                || (self.app.studio.settings.talk.contains(&s.id) && !self.app.studio.transmitting);
             self.set_props(&s.control_node(), &params::mute(effective));
         }
     }
@@ -1338,6 +1416,13 @@ impl Engine {
     fn apply_bus_mute(&self, bus: BusId) {
         if let Some(b) = self.app.buses.iter().find(|b| b.id == bus) {
             self.set_props(&b.in_node(), &params::mute(b.mute));
+            if self.app.studio.settings.delays.contains_key(&bus) {
+                let gain = if b.mute { 0.0 } else { 1.0 };
+                self.set_props(
+                    &b.in_node(),
+                    &params::filter_params(&[("tail_l:Gain 1", gain), ("tail_r:Gain 1", gain)]),
+                );
+            }
         }
     }
 
@@ -1434,18 +1519,48 @@ impl Engine {
 
     // ---- command handling ---------------------------------------------------
 
-    fn start_recording(&mut self, profile: String, id: BusId, path: std::path::PathBuf) -> Result<(), String> {
+    fn start_recording(
+        &mut self,
+        profile: String,
+        generation: u64,
+        buses: Vec<BusId>,
+        gain: i16,
+        path: std::path::PathBuf,
+    ) -> Result<(), String> {
         if self.recording.is_some() {
             return Err("Wait for the current recording to finish".into());
         }
-        let Some(bus) = self.app.buses.iter().find(|b| b.id == id && b.online && profile == self.app.profile_name) else {
-            return Err("The selected bus is no longer available".into());
+        if profile != self.app.profile_name
+            || generation != self.app.studio.generation
+            || buses.is_empty()
+            || buses.len() > 8
+            || buses.iter().collect::<HashSet<_>>().len() != buses.len()
+            || !(-60..=0).contains(&gain)
+        {
+            return Err("Check bus selection and level again".into());
+        }
+        let sources = buses
+            .iter()
+            .map(|&id| self.chosen_bus(id).map(BusState::tap_node))
+            .collect::<Result<Vec<_>, _>>()?;
+        // Normalize by the number of coherent inputs before optional trim.
+        let mix = if sources.len() == 1 && gain == 0 {
+            None
+        } else {
+            let scale = params::db_to_linear(gain as f32) / sources.len() as f32;
+            Some(self.processor(sources.clone(), vec![], None, scale, None)?)
         };
-        let r = crate::recording::Recording::start(self.core.clone(), bus.tap_node(), path)
+        let source = mix
+            .as_ref()
+            .map(|p| p.endpoint.clone())
+            .unwrap_or_else(|| sources[0].clone());
+        let r = crate::recording::Recording::start(self.core.clone(), source, path)
             .map_err(|e| format!("Cannot record: {e}"))?;
+        if let Some(patch) = mix { self.attach("mix",patch,format!("WAV {buses:?}")); }
         self.links.set_route(&r.source, &r.tap.as_ref().unwrap().node_name, true);
         self.recording = Some(r);
-        self.app.recording = Some(id);
+        self.app.recording = Some(buses[0]);
+        self.app.studio.recording_buses = buses;
         self.app.recording_message = None;
         self.reconcile();
         self.send_state();
@@ -1457,6 +1572,8 @@ impl Engine {
         let Some(tap) = &r.tap else { return };
         self.links.set_route(&r.source, &tap.node_name, false);
         r.stop();
+        self.stop_patch("mix");
+        self.app.studio.recording_buses.clear();
         self.app.recording = None;
         self.app.recording_message = Some("Finishing WAV…".into());
         // Dropping the tap destroys its ports and held links. Never connect
@@ -1477,9 +1594,43 @@ impl Engine {
     }
 
     fn handle(&mut self, cmd: EngineCommand) {
+        if matches!(
+            cmd,
+            EngineCommand::SetMute { .. }
+                | EngineCommand::SetMicsMute { .. }
+                | EngineCommand::SetSolo { .. }
+                | EngineCommand::SetRoute { .. }
+        ) {
+            self.close_returns();
+        }
         match cmd {
-            EngineCommand::StartRecording { profile, bus, path, reply } => {
-                let _ = reply.send(self.start_recording(profile, bus, path));
+            EngineCommand::Studio {
+                generation,
+                request,
+                reply,
+            } => {
+                let result = self.studio_command(generation, request);
+                let _ = reply.send(result);
+            }
+            EngineCommand::ReleaseTalk => {
+                if self.app.studio.transmitting {
+                    self.release();
+                    self.send_state();
+                }
+            }
+            EngineCommand::Hidden => {
+                self.reset_studio();
+                self.send_state();
+            }
+            EngineCommand::StartRecording {
+                profile,
+                generation,
+                buses,
+                gain,
+                path,
+                reply,
+            } => {
+                let _ = reply.send(self.start_recording(profile, generation, buses, gain, path));
             }
             EngineCommand::StopRecording { hidden } => {
                 if let Some(r) = self.recording.as_mut().filter(|r| r.tap.is_some()) {
@@ -1519,6 +1670,9 @@ impl Engine {
                             b.mute = mute;
                         }
                         self.apply_bus_mute(bus);
+                        if mute && self.app.studio.settings.delays.contains_key(&bus) {
+                            self.reload_bus(bus);
+                        }
                     }
                 }
                 self.send_state();
@@ -1625,6 +1779,8 @@ impl Engine {
                 self.dirty = true;
             }
             EngineCommand::SetStripDevice { strip, hw_key, channels } => {
+                if !Self::safe_input(&hw_key) { return; }
+                self.reset_studio();
                 if let Some(s) = self.app.strips.iter_mut().find(|s| s.id == strip) {
                     if s.kind != StripKind::Hardware {
                         return;
@@ -1646,6 +1802,7 @@ impl Engine {
                 self.save_now();
             }
             EngineCommand::SetBusTarget { bus, hw_key, channels } => {
+                self.reset_studio();
                 if let Some(b) = self.app.buses.iter_mut().find(|b| b.id == bus) {
                     if !b.id.is_hardware() || hw_key.starts_with("lm.") {
                         return; // B buses are virtual sources; no target to set
@@ -1754,11 +1911,16 @@ impl Engine {
                 let Some(name) = lm_protocol::clean_profile_name(&name) else {
                     return;
                 };
-                if !self.built || name == self.app.profile_name {
+                if !self.built
+                    || name == self.app.profile_name
+                    || crate::persist::list_profiles().contains(&name)
+                {
                     return;
                 }
                 self.stop_recording();
                 self.save_now();
+                self.reset_studio();
+                self.app.studio.exact = false;
                 self.app.profile_name = name;
                 self.save_now();
                 self.send_state();
@@ -1806,14 +1968,32 @@ impl Engine {
                 let active = lm_protocol::clean_profile_name(&active)
                     .unwrap_or_else(|| self.app.profile_name.clone());
                 match crate::persist::load_profile(&active) {
-                    Some(p) => self.apply_profile(active, p),
+                    Some(p) => {
+                        self.app.studio.exact = false;
+                        self.apply_profile(active, p);
+                    }
                     None => self.send_state(),
                 }
             }
             EngineCommand::SetAppStrip { app, strip } => self.set_app_strip(app, strip),
             EngineCommand::Snapshot { reply } => {
                 if self.built {
-                    let _ = reply.send(self.app.clone());
+                    let mut current = self.app.clone();
+                    current.studio.links = self
+                        .model
+                        .links
+                        .values()
+                        .filter_map(|l| {
+                            let from = &self.model.nodes.get(&l.output_node)?.name;
+                            let to = &self.model.nodes.get(&l.input_node)?.name;
+                            ((from.starts_with("lm.") || to.starts_with("lm."))
+                                && !to.starts_with("lm.meter."))
+                            .then(|| (from.clone(), to.clone()))
+                        })
+                        .collect();
+                    current.studio.links.sort();
+                    current.studio.links.dedup();
+                    let _ = reply.send(current);
                 }
             }
             EngineCommand::RequestState => self.send_state(),
@@ -2022,6 +2202,17 @@ fn run(
             }
             // A file selection is a request for this live session only.
             // Do not start recording later after a disconnected mixer returns.
+            if let EngineCommand::Studio { reply, .. } = &cmd {
+                if !shared
+                    .engine
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|e| e.borrow().built)
+                {
+                    let _ = reply.send(Err("Mixer is offline".into()));
+                    return;
+                }
+            }
             if let EngineCommand::StartRecording { reply, .. } = &cmd {
                 if !shared.engine.borrow().as_ref().is_some_and(|e| e.borrow().built) {
                     let _ = reply.send(Err("Mixer is disconnected. Choose a file after reconnecting.".into()));
@@ -2082,6 +2273,7 @@ fn session(
     let registry = core.get_registry_rc()?;
 
     let engine = Rc::new(RefCell::new(Engine {
+        studio: Default::default(),
         recording: None,
         context: context.clone(),
         core: core.clone(),
@@ -2284,7 +2476,12 @@ fn session(
                     e.send_state();
                 }
                 if let Some(name) = removed_name {
-                    if e.recording.as_ref().is_some_and(|r| r.source == name) {
+                    e.studio_lost(&name);
+                    if e.recording.as_ref().is_some_and(|r| r.source == name)
+                        || e.app.buses.iter().any(|b| {
+                            e.app.studio.recording_buses.contains(&b.id) && b.tap_node() == name
+                        })
+                    {
                         e.stop_recording();
                     }
                     // Drop stale proxies so the node re-binds if it reappears
@@ -2353,6 +2550,9 @@ fn session(
         let engine = engine.clone();
         mainloop.loop_().add_timer(move |_| {
             let mut e = engine.borrow_mut();
+            if e.built {
+                e.studio_tick();
+            }
             if !e.beeps.is_empty() {
                 let now = std::time::Instant::now();
                 e.beeps.retain(|b| !b.is_done(now));
@@ -2366,7 +2566,7 @@ fn session(
                 let apps = crate::apps::list(&e.model, &e.app_rules);
                 if apps != e.app.apps {
                     e.app.apps = apps;
-                    let _ = e.evt_tx.send(EngineEvent::State(e.app.clone()));
+                    let _ = e.evt_tx.send(EngineEvent::State(Box::new(e.app.clone())));
                 }
             }
             if !e.built || !e.meters_on {
@@ -2405,6 +2605,7 @@ fn session(
     let mut e = engine.borrow_mut();
     // Its listener holds the engine, and the engine holds it: without this the
     // engine is never dropped and its modules are not unloaded.
+    e.reset_studio();
     e.finish_recording();
     e.unbind_metadata();
     if lost.get() && !shared.stop.get() {

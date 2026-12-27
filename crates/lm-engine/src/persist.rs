@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Profile {
+    #[serde(default)]
+    pub studio: lm_protocol::studio::Settings,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub apps: std::collections::BTreeMap<String, lm_protocol::StripId>,
     #[serde(default)]
@@ -159,12 +161,68 @@ pub fn save_profile_text(name: &str, text: &str) -> io::Result<()> {
     atomic_write(&dir.join(format!("{name}.toml")), text)
 }
 
+/// Read without quarantining or autosaving a preview.
+pub(crate) fn preview(name: &str) -> io::Result<Profile> {
+    let text = read_profile_text(name).ok_or(io::ErrorKind::NotFound)?;
+    let mut profile: Profile = toml::from_str(&text).map_err(io::Error::other)?;
+    sanitize(&mut profile);
+    Ok(profile)
+}
+
+/// Hard-link first for atomic no-replace on the same filesystem. Retain
+/// the source until the new startup pointer is durable.
+pub(crate) fn rename_profile(from: &str, to: &str, active: bool) -> io::Result<()> {
+    let dir = config_dir().join("profiles");
+    let old = dir.join(format!("{from}.toml"));
+    let new = dir.join(format!("{to}.toml"));
+    if !fs::symlink_metadata(&old)?.is_file()
+        || list_profiles()
+            .iter()
+            .any(|n| n.to_lowercase() == to.to_lowercase())
+    {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::hard_link(&old, &new)?;
+    if active {
+        if let Err(e) = save_config(&Config {
+            last_profile: to.into(),
+        }) {
+            let _ = fs::remove_file(new);
+            return Err(e);
+        }
+    }
+    if let Err(e) = fs::remove_file(old) {
+        if active {
+            save_config(&Config {
+                last_profile: from.into(),
+            })?;
+        }
+        let _ = fs::remove_file(new);
+        return Err(e);
+    }
+    Ok(())
+}
+
 pub fn delete_profile(name: &str) -> io::Result<()> {
     fs::remove_file(config_dir().join("profiles").join(format!("{name}.toml")))
 }
 
 /// Reset transient runtime state that should never survive a restart.
 fn sanitize(p: &mut Profile) {
+    // Dropped or recycled IDs cannot inherit a saved gate or effect.
+    p.studio.talk.retain(|id| {
+        p.strips
+            .iter()
+            .any(|s| s.id == *id && s.kind == StripKind::Hardware)
+    });
+    p.studio
+        .deess
+        .retain(|id| p.strips.iter().any(|s| s.id == *id));
+    p.studio.delays.retain(|id, ms| {
+        *ms = (*ms).min(500);
+        *ms != 0 && p.buses.iter().any(|b| b.id == *id)
+    });
+    p.studio.pads.truncate(8);
     for b in &mut p.buses {
         if !b.id.is_hardware() || b.target_hw_key.as_deref().is_some_and(|k| k.is_empty() || k.starts_with("lm.")) {
             b.target_hw_key = None;
@@ -232,6 +290,7 @@ mod tests {
 
     fn profile(strips: Vec<StripState>) -> Profile {
         Profile {
+            studio: Default::default(),
             apps: Default::default(),
             take_default_output: false,
             volume_device: None,

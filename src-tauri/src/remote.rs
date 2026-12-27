@@ -530,6 +530,7 @@ fn state_message(inner: &Inner) -> Option<String> {
 fn phone_snapshot(mut state: AppState) -> Option<String> {
     // Neither observed programs nor saved app assignments belong on the LAN.
     state.apps.clear();
+    state.studio = Default::default();
     state.recording = None;
     state.recording_message = None;
     state.devices.retain(|d| d.node_name.starts_with("alsa_") || d.node_name.starts_with("bluez_"));
@@ -574,6 +575,14 @@ mod tests {
         state.apps.push(lm_protocol::AppRoute {
             name: "private-app".into(), strip: Some(3), playing: true, targets: vec!["private-sink".into()],
         });
+        state
+            .studio
+            .sessions
+            .insert("send".into(), "private-endpoint".into());
+        state
+            .studio
+            .links
+            .push(("private-device".into(), "private-destination".into()));
         state.recording = Some(BusId::B1);
         state.recording_message = Some("private-path.wav".into());
         state.devices.push(lm_protocol::DeviceInfo {

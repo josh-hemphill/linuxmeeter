@@ -143,18 +143,114 @@ fn get_shortcuts(data: tauri::State<AppData>) -> ShortcutInfo {
 /// Returns the path, or None if the dialog was cancelled.
 // Serialize the visibility check and send with hiding the window. Even if
 // the chooser returns at the same instant, Stop must follow a valid Start.
+static LAST_SIZE: Mutex<Option<[u32; 2]>> = Mutex::new(None);
 static RECORD_VISIBILITY: Mutex<()> = Mutex::new(());
+
+/// Local-only entry point. File bytes and convolver data are prepared off
+/// the PipeWire thread. Re-check the mixer generation after every dialog.
+async fn studio_request(
+    data: &tauri::State<'_, AppData>,
+    generation: u64,
+    request: lm_protocol::studio::Request,
+) -> Result<(), String> {
+    let (reply, rx) = std::sync::mpsc::channel();
+    {
+        let _guard = RECORD_VISIBILITY.lock().expect("window visibility");
+        if !WINDOW_METERS.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Keep the mixer visible for this action".into());
+        }
+        send(
+            data,
+            EngineCommand::Studio {
+                generation,
+                request,
+                reply,
+            },
+        )?;
+    }
+    tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "Mixer unavailable".to_string())?
+}
+
+#[tauri::command]
+async fn studio(
+    app: tauri::AppHandle,
+    data: tauri::State<'_, AppData>,
+    generation: u64,
+    action: lm_protocol::studio::Action,
+) -> Result<(), String> {
+    use lm_protocol::studio::{Action, Effect, Request};
+    let request = match action {
+        Action::Return {
+            effect: Effect::Room,
+            ..
+        } => {
+            let file = tauri::async_runtime::spawn_blocking(lm_engine::studio_audio::room)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Request::Room { action, file }
+        }
+        Action::Press { .. } | Action::Renew { .. } => {
+            if !app
+                .get_webview_window("main")
+                .is_some_and(|w| w.is_focused().unwrap_or(false))
+            {
+                return Err("Hold to talk requires focus".into());
+            }
+            Request::Action(action)
+        }
+        _ => Request::Action(action),
+    };
+    studio_request(&data, generation, request).await
+}
+
+#[tauri::command]
+async fn play_wav(
+    app: tauri::AppHandle,
+    data: tauri::State<'_, AppData>,
+    generation: u64,
+    outputs: Vec<BusId>,
+    gain: i16,
+) -> Result<(), String> {
+    use tauri_plugin_dialog::DialogExt;
+    let Some(path) = app
+        .dialog()
+        .file()
+        .set_title(format!("Play WAV to {outputs:?}"))
+        .add_filter("48 kHz stereo PCM16", &["wav"])
+        .blocking_pick_file()
+    else {
+        return Ok(());
+    };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    let pcm =
+        tauri::async_runtime::spawn_blocking(move || lm_engine::studio_audio::read_wav(&path))
+            .await
+            .map_err(|e| e.to_string())??;
+    studio_request(
+        &data,
+        generation,
+        lm_protocol::studio::Request::Play { pcm, outputs, gain },
+    )
+    .await
+}
 
 #[tauri::command]
 async fn record_bus(
     app: tauri::AppHandle,
     data: tauri::State<'_, AppData>,
     profile: String,
-    bus: BusId,
+    generation: u64,
+    buses: Vec<BusId>,
+    gain: i16,
 ) -> Result<(), String> {
     use tauri_plugin_dialog::DialogExt;
+    let bus = buses.first().ok_or("Choose a bus")?;
     let Some(path) = app.dialog().file()
-        .set_title(format!("Record {bus:?} to a new WAV file"))
+        .set_title(format!("Record {buses:?} to a new WAV file"))
         .set_file_name(format!("linuxmeeter-{bus:?}.wav"))
         .add_filter("Stereo PCM", &["wav"])
         .blocking_save_file()
@@ -170,7 +266,17 @@ async fn record_bus(
         if !WINDOW_METERS.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("Keep the mixer visible to record".into());
         }
-        send(&data, EngineCommand::StartRecording { profile, bus, path, reply })?;
+        send(
+            &data,
+            EngineCommand::StartRecording {
+                profile,
+                generation,
+                buses,
+                gain,
+                path,
+                reply,
+            },
+        )?;
     }
     // Report a refused start to the chooser. Never hold the visibility
     // lock while the engine is working or waiting for PipeWire.
@@ -720,6 +826,7 @@ fn follow_visibility(app: &tauri::AppHandle) -> tauri::Result<()> {
         let _guard = RECORD_VISIBILITY.lock().expect("recording visibility");
         WINDOW_METERS.store(visible, std::sync::atomic::Ordering::Relaxed);
         if !visible {
+            let _ = app.state::<AppData>().cmd_tx.send(EngineCommand::Hidden);
             let _ = app.state::<AppData>().cmd_tx.send(EngineCommand::StopRecording { hidden: true });
         }
         drop(_guard);
@@ -753,6 +860,18 @@ impl Ctl {
         let Some(current) = self.state.read().expect("state lock").clone() else {
             return "error: mixer is still starting".into();
         };
+        let current = if args == ["status", "--json"] {
+            let (reply, rx) = std::sync::mpsc::channel();
+            if self.cmd_tx.send(EngineCommand::Snapshot { reply }).is_err() {
+                return "error: engine unavailable".into();
+            }
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(s) => s,
+                Err(_) => return "error: no live mixer snapshot".into(),
+            }
+        } else {
+            current
+        };
         match control::parse(args, &current) {
             Ok(control::Action::Engine { cmd, notify, reply }) => {
                 if let Some(n) = notify {
@@ -761,6 +880,22 @@ impl Ctl {
                 match self.cmd_tx.send(cmd) {
                     Ok(()) => format!("ok: {reply}"),
                     Err(_) => "error: engine unavailable".into(),
+                }
+            }
+            Ok(control::Action::Confirm(action)) => {
+                let (reply, rx) = std::sync::mpsc::channel();
+                let cmd = EngineCommand::Studio {
+                    generation: current.studio.generation,
+                    request: lm_protocol::studio::Request::Action(action),
+                    reply,
+                };
+                if self.cmd_tx.send(cmd).is_err() {
+                    return "error: engine unavailable".into();
+                }
+                match rx.recv_timeout(Duration::from_secs(2)) {
+                    Ok(Ok(())) => "ok: applied".into(),
+                    Ok(Err(e)) => format!("error: {e}"),
+                    Err(_) => "error: result unknown, check status before retrying".into(),
                 }
             }
             Ok(control::Action::Show) => {
@@ -1230,6 +1365,8 @@ fn main() {
             new_remote_key,
             get_remote,
             install_update,
+            studio,
+            play_wav,
             record_bus,
             stop_recording,
             export_settings,
@@ -1259,6 +1396,7 @@ fn main() {
                     while let Ok(evt) = evt_rx.recv() {
                         match evt {
                             EngineEvent::State(s) => {
+                                let s = *s;
                                 let previous =
                                     pump_state.write().expect("state lock").replace(s.clone());
                                 let _ = handle.emit("state_changed", &s);
@@ -1433,6 +1571,14 @@ fn main() {
             }));
             app.manage(ctl);
 
+            if let Some(w) = app.get_webview_window("main") {
+                if let (Some([width,height]),Ok(Some(m)))=(settings::get().window_size,w.current_monitor()) {
+                    let area=m.work_area().size.to_logical::<u32>(m.scale_factor());
+                    let width=width.clamp(760,area.width.max(760));
+                    let height=height.clamp(480,area.height.max(480));
+                    let _=w.set_size(tauri::LogicalSize::new(width,height));
+                }
+            }
             follow_visibility(app.handle())?;
             if std::env::args().any(|a| a == "--minimized") {
                 if let Some(w) = app.get_webview_window("main") {
@@ -1442,6 +1588,19 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Resized(size) = event {
+                if window.label() == "main" && !window.is_maximized().unwrap_or(true) {
+                    if let Ok(scale) = window.scale_factor() {
+                        let size = size.to_logical::<u32>(scale);
+                        if size.width >= 760 && size.height >= 480 {
+                            *LAST_SIZE.lock().expect("window size") = Some([size.width, size.height]);
+                        }
+                    }
+                }
+            }
+            if let tauri::WindowEvent::Focused(false) = event {
+                let _ = window.app_handle().state::<AppData>().cmd_tx.send(EngineCommand::ReleaseTalk);
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // Without a tray there is no way back to a hidden window, so
                 // closing it quits (RunEvent::Exit still cleans up).
@@ -1459,6 +1618,9 @@ fn main() {
         .expect("error building linuxmeeter")
         .run(move |_app, event| {
             if let tauri::RunEvent::Exit = event {
+                if let Some(size) = *LAST_SIZE.lock().expect("window size") {
+                    let _ = settings::update(|s| s.window_size = Some(size));
+                }
                 let _ = std::fs::remove_file(control::socket_path());
                 // Plasma gets its volume keys back.
                 if let Some(vk) = exit_volkeys.get() {

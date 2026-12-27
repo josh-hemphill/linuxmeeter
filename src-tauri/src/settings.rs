@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default)]
+    pub window_size: Option<[u32; 2]>,
     #[serde(default = "yes")]
     pub notifications: bool,
     /// Warning tone when the microphones are muted or go live.
@@ -58,6 +60,7 @@ fn stable() -> crate::updater::Channel {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            window_size: None,
             notifications: true,
             mic_tone: true,
             channel_selectors: true,

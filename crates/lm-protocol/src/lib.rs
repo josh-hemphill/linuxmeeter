@@ -5,6 +5,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod studio;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BusId {
     A1,
@@ -466,6 +468,8 @@ pub struct AppRoute {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
+    #[serde(default, skip_serializing_if = "studio::Status::empty")]
+    pub studio: studio::Status,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<BusId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -528,6 +532,16 @@ pub enum Target {
 /// Commands into the engine thread.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EngineCommand {
+    #[serde(skip)]
+    Studio {
+        generation: u64,
+        request: studio::Request,
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    },
+    #[serde(skip)]
+    Hidden,
+    #[serde(skip)]
+    ReleaseTalk,
     /// A local barrier for exporting state after all earlier edits.
     #[serde(skip)]
     Snapshot { reply: std::sync::mpsc::Sender<AppState> },
@@ -536,7 +550,9 @@ pub enum EngineCommand {
     #[serde(skip)]
     StartRecording {
         profile: String,
-        bus: BusId,
+        generation: u64,
+        buses: Vec<BusId>,
+        gain: i16,
         path: std::path::PathBuf,
         reply: std::sync::mpsc::Sender<Result<(), String>>,
     },
@@ -775,7 +791,7 @@ pub mod taper {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EngineEvent {
     /// Full snapshot; sent on startup and after any state-affecting change.
-    State(AppState),
+    State(Box<AppState>),
     Meters(MeterFrame),
 }
 
@@ -896,6 +912,7 @@ mod tests {
     #[test]
     fn app_state_uses_camel_case_keys() {
         let json = serde_json::to_value(AppState {
+            studio: Default::default(),
             strips: vec![strip(1, StripKind::Hardware)],
             buses: vec![bus(BusId::A1, Some("alsa_output.hdmi"))],
             devices: vec![DeviceInfo {

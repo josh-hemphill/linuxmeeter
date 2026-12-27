@@ -18,6 +18,9 @@ use lm_protocol::{AppState, EngineCommand, StripKind, Target};
 pub const HELP: &str = "\
 usage: linuxmeeter ctl <command> [args]
 
+  gain <channel> <dB>            set absolute gain (-72 through +12)
+  route <strip> <bus> on|off     set an input send
+  solo <strip> on|off            set input solo
   toggle-mute <channel>          mute / unmute
   toggle-mute-mics               mute / unmute every hardware input (also mute-mics, unmute-mics)
   mute <channel>                 mute
@@ -45,7 +48,7 @@ usage: linuxmeeter ctl <command> [args]
   status --json                  local routing and voice snapshot (schema 1)
 
 <channel> is a strip or bus name (as shown in the mixer, any case), a bus id
-(A1, A2, B1, B2) or a strip number (strip:3). Names change when you rename a
+(A1 through A5 or B1 through B3) or a strip number (strip:3). Names change when you rename a
 strip; ids do not.";
 
 pub fn socket_path() -> PathBuf {
@@ -173,6 +176,7 @@ pub enum Action {
         notify: Option<Notify>,
         reply: String,
     },
+    Confirm(lm_protocol::studio::Action),
     Show,
     Reply(String),
     /// Volume step on the profile's main output (or the default device).
@@ -236,6 +240,44 @@ pub fn parse(args: &[String], state: &AppState) -> Result<Action, String> {
         Ok(Action::Engine { cmd, notify, reply })
     };
     match cmd.as_str() {
+        "gain" if rest.len() == 2 => {
+            let db = rest[1]
+                .parse::<f32>()
+                .ok()
+                .filter(|v| (-72.0..=12.0).contains(v))
+                .ok_or("Gain must be between -72 and 12 dB")?;
+            Ok(Action::Confirm(lm_protocol::studio::Action::Gain {
+                target: channel(0)?.0,
+                db,
+            }))
+        }
+        "solo" | "route" => {
+            let Target::Strip { strip } = channel(0)?.0 else {
+                return Err("Choose a strip".into());
+            };
+            let on = match rest.last().map(String::as_str) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => return Err("Choose on or off".into()),
+            };
+            if cmd == "solo" && rest.len() == 2 {
+                Ok(Action::Confirm(lm_protocol::studio::Action::Solo {
+                    strip,
+                    on,
+                }))
+            } else if cmd == "route" && rest.len() == 3 {
+                let Target::Bus { bus } = channel(1)?.0 else {
+                    return Err("Choose a bus".into());
+                };
+                Ok(Action::Confirm(lm_protocol::studio::Action::Route {
+                    strip,
+                    bus,
+                    on,
+                }))
+            } else {
+                Err("Wrong argument count".into())
+            }
+        }
         "toggle-mute" | "mute" | "unmute" => {
             let (target, label) = channel(0)?;
             let cmd = match cmd.as_str() {
@@ -427,6 +469,8 @@ pub fn parse(args: &[String], state: &AppState) -> Result<Action, String> {
             })).collect();
             Ok(Action::Reply(serde_json::json!({
                 "version": 1, "profile": state.profile_name, "strips": strips,
+                "links": state.studio.links, "transmitting":state.studio.transmitting,
+                "talk":state.studio.settings.talk, "readOnly":state.studio.exact,
                 "buses": buses, "apps": state.apps,
             }).to_string()))
         }
@@ -530,6 +574,26 @@ pub fn serve(listener: UnixListener, handle: impl Fn(Vec<String>) -> String + Se
 mod tests {
     use super::*;
     use lm_protocol::{BusId, BusState, EqParams, LimiterParams, StripKind, StripState};
+
+    #[test]
+    fn absolute_actions_are_bounded_and_typed() {
+        let s = state();
+        for a in [
+            vec!["gain", "A1", "-6"],
+            vec!["route", "1", "B1", "on"],
+            vec!["solo", "3", "off"],
+        ] {
+            assert!(matches!(parse(&args(&a), &s), Ok(Action::Confirm(_))));
+        }
+        for a in [
+            vec!["gain", "A1", "NaN"],
+            vec!["route", "1", "B1", "toggle"],
+            vec!["solo", "A1", "on"],
+            vec!["gain", "A1", "13"],
+        ] {
+            assert!(parse(&args(&a), &s).is_err());
+        }
+    }
 
     #[test]
     fn status_is_a_single_versioned_json_line() {

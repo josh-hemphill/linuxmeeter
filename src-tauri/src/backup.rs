@@ -30,16 +30,19 @@ pub fn collect(state: &AppState) -> Result<Backup, String> {
         }
     }
     let live = lm_engine::persist::Profile {
+        studio: state.studio.settings.clone(),
         apps: state.apps.iter().filter_map(|a| Some((a.name.clone(), a.strip?))).collect(),
         take_default_output: state.take_default_output,
         volume_device: state.volume_device.clone(),
         strips: state.strips.clone(),
         buses: state.buses.clone(),
     };
-    profiles.insert(
-        state.profile_name.clone(),
-        lm_engine::persist::profile_toml(&live).map_err(|e| e.to_string())?,
-    );
+    if !state.studio.exact {
+        profiles.insert(
+            state.profile_name.clone(),
+            lm_engine::persist::profile_toml(&live).map_err(|e| e.to_string())?,
+        );
+    }
     Ok(Backup {
         format: FORMAT.into(),
         version: 1,
