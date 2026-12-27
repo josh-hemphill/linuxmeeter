@@ -1186,18 +1186,25 @@ fn programs_return_to_their_strip_after_a_restart() {
 #[ignore = "requires a PipeWire daemon; run with `make test-audio`"]
 fn the_mixer_comes_back_after_pipewire_restarts() {
     use lm_protocol::{EngineCommand, Target};
-    clear_config();
+    let dir = clear_config();
     let mut daemon = RestartableDaemon::new();
 
     // Started without PipeWire: waits for it.
     let handle = lm_engine::engine::spawn();
     let mut e = RunningEngine { handle, state: Default::default() };
     std::thread::sleep(Duration::from_millis(300));
+    let path = dir.join("disconnected.wav");
+    let (reply, result) = std::sync::mpsc::channel();
+    e.send(EngineCommand::StartRecording {
+        profile: "Default".into(), bus: lm_protocol::BusId::A1, path: path.clone(), reply,
+    });
+    assert!(result.recv_timeout(Duration::from_secs(3)).unwrap().unwrap_err().contains("disconnected"));
     daemon.start();
     let all_online = |s: &lm_protocol::AppState| {
         !s.strips.is_empty() && s.strips.iter().all(|x| x.online) && s.buses.iter().all(|x| x.online)
     };
     e.wait("the first connection", all_online);
+    assert!(e.state.recording.is_none() && !path.exists());
 
     let strip = e.state.strips[0].clone();
     let target = Target::Strip { strip: strip.id };
@@ -1706,6 +1713,83 @@ fn separate_voice_chat_and_clips() {
         e.send(EngineCommand::SetMute { target, mute: true });
         e.wait("input muted", |state| state.strips[i].mute);
     }
+    e.stop();
+    clear_config();
+}
+
+#[test]
+#[ignore = "private test server only"]
+fn virtual_mic_cut_slope_and_hardware_reconnect_are_independent() {
+    use lm_protocol::{BusId, EngineCommand, EqBand, EqBandKind, Target};
+    clear_config();
+    let mut rig = Rig::new();
+    let mut input = strip(1);
+    input.routes.insert(BusId::A1, true);
+    input.routes.insert(BusId::B1, true);
+    let a = bus_a1();
+    let mut b = a.clone();
+    b.id = BusId::B1;
+    b.label = "Test B1".into();
+    b.target_hw_key = None;
+    let profile = lm_engine::persist::Profile {
+        apps: Default::default(),
+        volume_device: None,
+        take_default_output: false,
+        strips: vec![input.clone()],
+        buses: vec![a.clone(), b.clone()],
+    };
+    lm_engine::persist::save_profile("Default", &profile).unwrap();
+    let mut e = RunningEngine::start();
+    e.wait("input and both buses", |s| {
+        s.strips[0].online && s.buses.iter().all(|b| b.online)
+    });
+    rig.tone("lm.test.cuts", 1000., 0.1);
+    rig.settle(300);
+    rig.route("lm.test.cuts", &input.node_base(), true);
+    let speakers = rig.tap("check_a", &a.tap_node());
+    let mic = rig.tap("check_b", &b.tap_node());
+    rig.settle(500);
+    let flat = rig.measure(&mic, 400)[0];
+    assert!((flat + 20.).abs() < 2.);
+    let cut = |slope| {
+        let eq = EqParams {
+            enabled: true,
+            bands: vec![EqBand {
+                kind: EqBandKind::LowCut,
+                slope,
+                freq_hz: 2000.,
+                q: 0.7,
+                gain_db: 0.,
+            }],
+            color: EqParams::color_defaults().to_vec(),
+        };
+        e.send(EngineCommand::SetBusEqParams {
+            bus: BusId::B1,
+            params: eq,
+        });
+        rig.settle(400);
+        rig.measure(&mic, 400)[0]
+    };
+    let gentle = cut(0);
+    let steep = cut(3);
+    assert!(
+        flat - gentle > 5. && gentle - steep > 12.,
+        "B1 flat {flat}, x1 {gentle}, x4 {steep}"
+    );
+    assert!((rig.measure(&speakers, 400)[0] - flat).abs() < 1.);
+    let serial = |name: &str| rig.state.borrow().model.node_by_name(name).unwrap().serial;
+    let a_before = serial(&a.tap_node());
+    let b_before = serial(&b.tap_node());
+    let input_before = serial(&input.node_base());
+    e.send(EngineCommand::RetryHardware {
+        target: Target::Bus { bus: BusId::A1 },
+    });
+    rig.settle(700);
+    assert_ne!(a_before, serial(&a.tap_node()));
+    assert_eq!(b_before, serial(&b.tap_node()));
+    assert_eq!(input_before, serial(&input.node_base()));
+    assert_eq!(rig.link_count(&a.tap_node(), SINK), 2);
+    assert!((rig.measure(&mic, 400)[0] - steep).abs() < 1.);
     e.stop();
     clear_config();
 }
