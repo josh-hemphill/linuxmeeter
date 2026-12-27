@@ -1070,7 +1070,7 @@ fn main() {
         }
         match control::send(&control::absolute_paths(rest)) {
             Ok(reply) => {
-                let reply = reply.replace("\\n", "\n");
+                let reply = control::display_reply(rest, reply);
                 if let Some(err) = reply.strip_prefix("error: ") {
                     eprintln!("{err}");
                     std::process::exit(1);

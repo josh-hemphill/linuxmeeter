@@ -6,7 +6,9 @@
 //! Settings → Keyboard → Shortcuts → Add New → Command) and they work no
 //! matter which window has focus.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -71,10 +73,39 @@ pub fn absolute_paths(args: &[String]) -> Vec<String> {
     }
 }
 
+// The temporary-directory fallback and a permissive umask must not give
+// another user access to local commands, application names or file paths.
+fn same_user(stream: &UnixStream) -> bool {
+    let mut peer = std::mem::MaybeUninit::<libc::ucred>::uninit();
+    let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: SO_PEERCRED writes one ucred to the supplied buffer. Only
+    // inspect it after success and an exact size check.
+    unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED,
+            peer.as_mut_ptr().cast(), &mut size,
+        ) == 0 && size as usize == std::mem::size_of::<libc::ucred>()
+            && peer.assume_init().uid == libc::geteuid()
+    }
+}
+
+/// Only human-readable replies use the legacy newline escaping. JSON
+/// already escapes control characters and literal backslashes itself.
+pub fn display_reply(args: &[String], reply: String) -> String {
+    if args == ["status", "--json"] && reply.starts_with("ok: ") {
+        reply
+    } else {
+        reply.replace("\\n", "\n")
+    }
+}
+
 /// Send `args` to the running instance; returns its reply line.
 pub fn send(args: &[String]) -> Result<String, String> {
     let mut stream =
         UnixStream::connect(socket_path()).map_err(|_| "linuxmeeter is not running".to_string())?;
+    if !same_user(&stream) {
+        return Err("mixer socket belongs to another user".into());
+    }
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut line = serde_json::to_string(args).map_err(|e| e.to_string())?;
     line.push('\n');
@@ -453,8 +484,26 @@ pub fn listen() -> std::io::Result<UnixListener> {
             "already running",
         ));
     }
-    let _ = std::fs::remove_file(&path); // stale socket from a crash
-    UnixListener::bind(&path)
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
+        std::fs::remove_file(&path)?;
+    }
+    let listener = UnixListener::bind(&path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+fn request(stream: &UnixStream) -> Option<Vec<String>> {
+    const LIMIT: u64 = 64 * 1024;
+    let mut line = String::new();
+    let n = BufReader::new(stream.take(LIMIT + 1)).read_line(&mut line).ok()?;
+    if n as u64 > LIMIT || !line.ends_with('\n') {
+        return None;
+    }
+    serde_json::from_str(&line).ok()
+}
+
+fn wire_reply(reply: &str) -> String {
+    format!("{}\n", reply.replace('\n', "\\n"))
 }
 
 /// Serve requests forever; `handle` turns one request into a reply line.
@@ -464,17 +513,14 @@ pub fn serve(listener: UnixListener, handle: impl Fn(Vec<String>) -> String + Se
         .spawn(move || {
             for conn in listener.incoming() {
                 let Ok(mut conn) = conn else { continue };
+                if !same_user(&conn) { continue; }
                 let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut line = String::new();
-                if BufReader::new(&conn).read_line(&mut line).is_err() {
-                    continue;
-                }
-                let reply = match serde_json::from_str::<Vec<String>>(&line) {
-                    Ok(args) => handle(args),
-                    Err(_) => "error: bad request".into(),
+                let _ = conn.set_write_timeout(Some(Duration::from_secs(2)));
+                let reply = match request(&conn) {
+                    Some(args) => handle(args),
+                    None => "error: bad request".into(),
                 };
-                // Replies are one line on the wire; multi-line text is escaped.
-                let _ = conn.write_all(format!("{}\n", reply.replace('\n', "\\n")).as_bytes());
+                let _ = conn.write_all(wire_reply(&reply).as_bytes());
             }
         })
         .expect("spawn control thread");
@@ -489,14 +535,34 @@ mod tests {
     fn status_is_a_single_versioned_json_line() {
         let mut s = state();
         s.profile_name = "Night\nVoice".into();
+        s.strips[0].label = r"C:\new\app.exe".into();
         s.blocked_mics.insert(s.strips[0].id, "provider missing".into());
         let Action::Reply(line) = parse(&args(&["status", "--json"]), &s).unwrap() else { panic!() };
+        let wire = wire_reply(&format!("ok: {line}"));
+        let displayed = display_reply(&args(&["status", "--json"]), wire.trim_end().into());
+        let line = displayed.strip_prefix("ok: ").unwrap();
         assert_eq!(line.lines().count(), 1);
+        assert_eq!(display_reply(&args(&["list"]), r"ok: a\nb".into()), "ok: a\nb");
         let json: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(json["version"], 1);
         assert_eq!(json["profile"], s.profile_name);
+        assert_eq!(json["strips"][0]["label"], s.strips[0].label);
         assert_eq!(json["strips"][0]["blocked"], "provider missing");
         assert!(parse(&args(&["status", "--json", "unexpected"]), &s).is_err());
+    }
+
+    #[test]
+    fn socket_requests_require_a_bounded_complete_line() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        assert!(same_user(&server));
+        client.write_all(b"[\"status\",\"--json\"]\n").unwrap();
+        assert_eq!(request(&server).unwrap(), ["status", "--json"]);
+        let writer = std::thread::spawn(move || {
+            let _ = writeln!(client, "[\"{}\"]", "x".repeat(65536));
+        });
+        assert!(request(&server).is_none());
+        drop(server);
+        writer.join().unwrap();
     }
 
     fn state() -> AppState {

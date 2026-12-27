@@ -569,12 +569,19 @@ fn handle(inner: &Inner, cmd: ClientCmd, last_refresh: &mut Instant) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn phone_hides_local_apps() {
+    fn phone_hides_local_apps_recordings_and_external_sources() {
         let mut state = super::AppState::default();
         state.apps.push(lm_protocol::AppRoute {
             name: "private-app".into(), strip: Some(3), playing: true, targets: vec!["private-sink".into()],
         });
+        state.recording = Some(BusId::B1);
+        state.recording_message = Some("private-path.wav".into());
+        state.devices.push(lm_protocol::DeviceInfo {
+            node_name: "private-source".into(), description: "private-filter".into(),
+            media_class: "Audio/Source".into(), serial: 1, channels: 2, id: 1,
+        });
         let json = super::phone_snapshot(state).unwrap();
+        assert!(!json.contains("recording"));
         assert!(!json.contains("private-") && !json.contains("\"apps\""));
     }
 
