@@ -9,6 +9,7 @@ import { ipc, type Target } from "../ipc";
 import { ingestFrame, setWindowVisible } from "./meters";
 
 class MixerStore {
+  studio = $state<import("../types").StudioStatus>();
   recording = $state<BusId>();
   #lastRecordingMessage: string | undefined;
   recordingMessage = $state<string>();
@@ -81,6 +82,7 @@ class MixerStore {
     }
     this.devices = s.devices;
     this.profileName = s.profileName;
+    this.studio = s.studio;
     this.apps = s.apps ?? [];
     this.recording = s.recording;
     if (s.recordingMessage !== this.#lastRecordingMessage) {

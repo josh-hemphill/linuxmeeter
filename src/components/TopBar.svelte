@@ -9,6 +9,7 @@
   import { themeOf } from "../lib/themes";
   import ProfileMenu from "./ProfileMenu.svelte";
 
+  import Studio from "./Studio.svelte";
   import Recorder from "./Recorder.svelte";
 
   let autostart = $state(false);
@@ -56,6 +57,7 @@
     </button>
   </div>
   <Recorder />
+  <Studio />
   <button class="toggle" title="Remember playback destinations" onclick={() => (ui.appsOpen = true)}>APPS</button>
   <button class="iconbtn" title="Settings and global shortcuts" onclick={() => (ui.settingsOpen = true)}>
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
@@ -136,11 +138,11 @@
     background: var(--bg-4);
     color: var(--text-1);
   }
-  @media (max-width: 1080px) {
+  @media (max-width: 1230px) {
     .topbar { gap: 6px; }
     .topbar :global(canvas), .topbar :global(.cursor) { display: none; }
   }
-  @media (max-width: 900px) {
+  @media (max-width: 1020px) {
     .wordmark { display: none; }
     .toggle { padding: 0 5px; white-space: nowrap; }
   }

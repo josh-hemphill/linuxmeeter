@@ -1,6 +1,6 @@
 /** The universal continuous-control grammar (Svelte action):
  * vertical drag / Shift = 10× fine / Esc = cancel / double-click = reset /
- * wheel steps (Shift = fine). Values are normalized 0..1; components map to
+ * Alt + wheel steps (Shift = fine). Values are normalized 0..1; components map to
  * their own ranges.
  */
 export interface VDragOptions {
@@ -68,6 +68,8 @@ export function vdrag(el: HTMLElement, opts: VDragOptions): { destroy(): void } 
   const dbl = () => opts.set(clamp01(opts.reset()));
 
   const wheel = (e: WheelEvent) => {
+    // Leave ordinary trackpad and wheel scrolling to the rack.
+    if (!e.altKey) return;
     e.preventDefault();
     const dir = e.deltaY < 0 ? 1 : -1;
     const step = e.shiftKey ? opts.wheelStep / 5 : opts.wheelStep;

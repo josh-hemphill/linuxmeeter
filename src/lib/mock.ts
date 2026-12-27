@@ -237,8 +237,10 @@ export const mockIpc: Ipc = {
     if (s) s.gate = { ...params };
     return Promise.resolve();
   },
-  recordBus: async (_profile, bus) => {
-    state.recording = bus;
+  studio: async () => { throw new Error("Studio requires the desktop audio engine"); },
+  playWav: async () => { throw new Error("Playback requires the desktop audio engine"); },
+  recordBus: async (_profile, _generation, buses) => {
+    state.recording = buses[0];
     emitState();
   },
   stopRecording: async () => {

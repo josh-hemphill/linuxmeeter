@@ -122,6 +122,7 @@ export interface AppRoute {
 }
 
 export interface AppState {
+  studio?: StudioStatus;
   recording?: BusId;
   recordingMessage?: string;
   apps?: AppRoute[];
@@ -156,3 +157,32 @@ export interface MeterFrame {
 
 /** s/b: strip/bus output; sp/bp: before the strip's dynamics / the bus limiter. */
 export type MeterKey = `s:${number}` | `b:${BusId}` | `sp:${number}` | `bp:${BusId}`;
+
+export interface StudioStatus {
+  generation: number;
+  settings: {
+    pads: { name: string; inputs: { id: number; label: string; routes: BusId[]; gain: number; mute: boolean; solo: boolean }[] }[];
+    talk: number[];
+    delays: Partial<Record<BusId, number>>;
+    deess: number[];
+  };
+  exact: boolean;
+  transmitting: boolean;
+  sessions: Record<string, string>;
+  recordingBuses: BusId[];
+  notice: string | null;
+}
+
+export type StudioAction =
+  | { op: "exact" | "savePad" | "runPad" | "deletePad"; name: string }
+  | { op: "rename"; from: string; to: string }
+  | { op: "press" | "renew"; token: number }
+  | { op: "release" | "stopAll" }
+  | { op: "arm" | "deess"; strip: number; on: boolean }
+  | { op: "delay"; bus: BusId; ms: number }
+  | { op: "listen"; source: BusId; output: BusId }
+  | { op: "return"; effect: "echo" | "room"; inputs: number[]; outputs: BusId[]; level: number }
+  | { op: "send"; bus: BusId; address: string; name: string; port: number }
+  | { op: "receive"; sender: string; listen: string; name: string; port: number }
+  | { op: "routeReceiver"; output: BusId | null }
+  | { op: "stop"; session: string };
