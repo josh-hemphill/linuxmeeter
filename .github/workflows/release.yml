@@ -18,6 +18,7 @@ permissions:
 
 jobs:
   arch:
+    if: github.repository != 'josh-hemphill/linuxmeeter'
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:

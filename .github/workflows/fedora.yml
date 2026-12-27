@@ -1,0 +1,116 @@
+name: Fedora portable
+on:
+  push:
+    branches: [main]
+    paths: ['.github/fedora/**', '.github/workflows/fedora.yml']
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+    inputs:
+      promote_run:
+        description: 'Successful Fedora build run ID to publish as a prerelease. Leave blank to build.'
+        type: string
+        required: false
+  workflow_run:
+    workflows: [Test]
+    types: [requested]
+    branches: [feature/native-voice-and-routing]
+permissions:
+  contents: read
+  actions: read
+env:
+  APP: linuxmeeter
+  BRANCH: feature/native-voice-and-routing
+jobs:
+  resolve:
+    if: github.repository == 'josh-hemphill/linuxmeeter' && github.ref == 'refs/heads/main' && !inputs.promote_run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      source: ${{ steps.head.outputs.source }}
+    steps:
+      - id: head
+        name: Resolve the feature branch without changing its PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BRANCH" --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "Source $BRANCH at $sha"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            name="fedora44-$APP-$sha-$GITHUB_SHA"
+            if [[ $(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name" --jq '.total_count') -gt 0 ]]; then
+              echo "Already built"
+              exit 0
+            fi
+          fi
+          echo "source=$sha" >> "$GITHUB_OUTPUT"
+  package:
+    needs: resolve
+    if: needs.resolve.outputs.source != ''
+    concurrency: fedora-${{ needs.resolve.outputs.source }}-${{ github.sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    container: registry.fedoraproject.org/fedora:44
+    env:
+      SOURCE: ${{ needs.resolve.outputs.source }}
+    steps:
+      - name: Install checkout tools
+        run: dnf -y install git-core tar gzip python3 findutils
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          path: recipe
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE }}
+          path: source
+      - name: Test, stage and verify the portable build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -c safe.directory="$PWD/source" -C source rev-parse HEAD)" = "$SOURCE"
+          bash recipe/.github/fedora/build.sh
+          python3 recipe/.github/fedora/archive.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: fedora44-${{ env.APP }}-${{ env.SOURCE }}-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+  promote:
+    if: github.repository == 'josh-hemphill/linuxmeeter' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.promote_run != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      RUN: ${{ inputs.promote_run }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Publish the tested bytes without executing any build code
+        run: |
+          set -euo pipefail
+          [[ "$RUN" =~ ^[1-9][0-9]+$ ]]
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$RUN"
+          gh api "$api" | jq -e --arg rev "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            .head_sha == $rev and .head_branch == "main" and .head_repository.full_name == $repo
+            and .path == ".github/workflows/fedora.yml" and .conclusion == "success"
+            and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch" or .event == "workflow_run")'
+          name=$(gh api "$api/artifacts" --jq '.artifacts | select(length == 1) | .[0] | select(.expired == false) | .name')
+          [[ "$name" =~ ^fedora44-$APP-([0-9a-f]{40})-$GITHUB_SHA$ ]]
+          sha=${BASH_REMATCH[1]}
+          gh run download "$RUN" --name "$name" -D bundle
+          cd bundle
+          asset="$APP-fedora44-x86_64-$sha.tar.gz"
+          test -f "$asset" && test ! -L "$asset"
+          sha256sum "$asset" | cmp - SHA256SUMS
+          tag="fedora44-${sha:0:12}-r$RUN"
+          gh release create "$tag" "$asset" SHA256SUMS --target "$sha" --prerelease --latest=false \
+            --title "$APP · Fedora 44 x86_64 · ${sha:0:12}" \
+            --notes "Portable user installation for Fedora 44 x86_64. Source $sha. Build recipe $GITHUB_SHA. Tested build https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN. Verify SHA256SUMS before extracting. Keep existing data and active launchers backed up."
