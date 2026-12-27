@@ -831,7 +831,13 @@ fn follow_visibility(app: &tauri::AppHandle) -> tauri::Result<()> {
         }
         drop(_guard);
         apply_meters(&app.state::<AppData>().cmd_tx);
-        let _ = app.emit("window_visible", visible);
+        // GTK can unmap synchronously while Wry holds its window list mutably
+        // during close. Keep the engine changes immediate, but let Wry finish
+        // before an emit looks up the webview again.
+        let handle = app.clone();
+        gtk::glib::idle_add_local_once(move || {
+            let _ = handle.emit("window_visible", visible);
+        });
     });
     Ok(())
 }
