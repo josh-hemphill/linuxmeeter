@@ -20,4 +20,4 @@ jobs:
       - name: Unit tests (frontend)
         run: pnpm install --frozen-lockfile --config.strict-dep-builds=false && pnpm test
       - name: Audio integration tests
-        run: ./scripts/with-test-daemon.sh cargo test -p lm-engine --test audio -- --ignored --test-threads=1
+        run: make test-audio

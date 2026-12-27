@@ -69,6 +69,29 @@ pub fn list(model: &GraphModel, rules: &Rules) -> Vec<AppRoute> {
         .collect()
 }
 
+/// Use the most recently announced virtual sink during a graph rebuild.
+pub fn destination(
+    model: &GraphModel,
+    rules: &Rules,
+    strips: &[StripState],
+    stream: &NodeInfo,
+) -> Option<u64> {
+    if !is_app_stream(stream) {
+        return None;
+    }
+    let id = *rules.get(key(stream))?;
+    let strip = strips
+        .iter()
+        .find(|s| s.id == id && s.kind == StripKind::Virtual)?;
+    let name = strip.node_base();
+    model
+        .nodes
+        .values()
+        .filter(|n| n.name == name && n.media_class == "Audio/Sink" && n.serial != 0)
+        .map(|n| n.serial)
+        .max()
+}
+
 /// Streams that must be (re)pointed: `(stream node id, target sink serial)`.
 /// `sent` remembers what each stream was already told, so nothing is repeated.
 pub fn pending_moves(
@@ -80,19 +103,9 @@ pub fn pending_moves(
     model
         .nodes
         .values()
-        .filter(|n| is_app_stream(n))
         .filter_map(|stream| {
-            let id = *rules.get(key(stream))?;
-            let strip = strips
-                .iter()
-                .find(|s| s.id == id && s.kind == StripKind::Virtual)?;
-            let name = strip.node_base();
-            let sink = model
-                .nodes
-                .values()
-                .filter(|n| n.name == name && n.media_class == "Audio/Sink" && n.serial != 0)
-                .max_by_key(|n| n.serial)?;
-            (sent.get(&stream.id) != Some(&sink.serial)).then_some((stream.id, sink.serial))
+            let serial = destination(model, rules, strips, stream)?;
+            (sent.get(&stream.id) != Some(&serial)).then_some((stream.id, serial))
         })
         .collect()
 }

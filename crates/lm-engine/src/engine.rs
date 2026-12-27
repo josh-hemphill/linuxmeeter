@@ -179,6 +179,18 @@ impl Engine {
         crate::apps::is_app_stream(node) && (self.app_rules.contains_key(key) || self.pending_release.contains(key))
     }
 
+    fn hint_new_stream(&self, node: &NodeInfo) {
+        // Offer the target before the session manager's first link decision.
+        // Its own restore can run later. Leave sent_targets untouched for
+        // one normal reconciliation, then allow subsequent manual moves.
+        let Some((md, _)) = &self.metadata else { return };
+        if let Some(serial) = crate::apps::destination(
+            &self.model, &self.app_rules, &self.app.strips, node,
+        ) {
+            md.set_property(node.id, "target.object", Some("Spa:Id"), Some(&serial.to_string()));
+        }
+    }
+
     fn schedule_apps(&mut self) {
         // Give the session manager time to restore the stream first. Bound
         // the wait even if new streams keep arriving.
@@ -2356,7 +2368,10 @@ fn session(
                         let serial = n.serial;
                         let is_device =
                             n.media_class == "Audio/Sink" || n.media_class == "Audio/Source";
-                        if crate::apps::is_app_stream(&n) || name.starts_with("lm.strip.") {
+                        if crate::apps::is_app_stream(&n) {
+                            e.hint_new_stream(&n);
+                            e.schedule_apps();
+                        } else if name.starts_with("lm.strip.") {
                             e.schedule_apps();
                         }
                         e.model.nodes.insert(global.id, n);
