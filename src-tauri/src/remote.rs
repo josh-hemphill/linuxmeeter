@@ -530,6 +530,7 @@ fn state_message(inner: &Inner) -> Option<String> {
 fn phone_snapshot(mut state: AppState) -> Option<String> {
     // Neither observed programs nor saved app assignments belong on the LAN.
     state.apps.clear();
+    state.devices.retain(|d| d.node_name.starts_with("alsa_") || d.node_name.starts_with("bluez_"));
     serde_json::to_string(&ServerMsg::State { state: &state }).ok()
 }
 

@@ -185,6 +185,17 @@
 
     <div class="setting">
       <div>
+        <div class="label">External microphone filters</div>
+        <div class="hint">Show other PipeWire sources in input menus this session. Avoid feeding an output back into its own mix.</div>
+      </div>
+      <button class="toggle" class:active={ui.externalSources} aria-pressed={ui.externalSources}
+        onclick={() => (ui.externalSources = !ui.externalSources)}>
+        {ui.externalSources ? "ON" : "OFF"}
+      </button>
+    </div>
+
+    <div class="setting">
+      <div>
         <div class="label">Volume keys</div>
         <div class="hint">
           What the keyboard's volume keys and a headset's volume wheel control in profile <b>{mixer.profileName}</b>:

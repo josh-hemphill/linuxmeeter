@@ -17,6 +17,7 @@ function cached(): string | null {
 
 class UiStore {
   appsOpen = $state(false);
+  externalSources = $state(false);
   /** Strip id whose EQ panel is open, or null. */
   eqStrip = $state<number | null>(null);
   /** Bus whose output EQ panel is open, or null. */

@@ -56,6 +56,17 @@ pub fn spawn() -> EngineHandle {
 /// are new: media class, application name, node name.
 type StreamKey = (String, String, String);
 
+// Manual choices only. Keep virtual sources out of the default hardware
+// selection and never offer the mixer's own outputs or sink monitors.
+fn selectable_device(node: &NodeInfo) -> bool {
+    let physical = node.name.starts_with("alsa_") || node.name.starts_with("bluez_");
+    match node.media_class.as_str() {
+        "Audio/Sink" => physical,
+        "Audio/Source" => !node.name.starts_with("lm.") && !node.name.ends_with(".monitor"),
+        _ => false,
+    }
+}
+
 fn stream_key(n: &NodeInfo) -> Option<StreamKey> {
     (n.media_class.starts_with("Stream/") && !n.name.starts_with("lm."))
         .then(|| (n.media_class.clone(), n.app.clone(), n.name.clone()))
@@ -242,10 +253,7 @@ impl Engine {
             .model
             .nodes
             .values()
-            .filter(|n| {
-                (n.media_class == "Audio/Sink" || n.media_class == "Audio/Source")
-                    && (n.name.starts_with("alsa_") || n.name.starts_with("bluez_"))
-            })
+            .filter(|n| selectable_device(n))
             .map(|n| {
                 // Real channel count from the live ports: sinks expose input
                 // ports, sources output ports. A multi-channel interface
@@ -2109,10 +2117,7 @@ fn session(
                             // so a device that appears after startup would keep
                             // the count it had at node-arrival time (usually 1)
                             // and the UI would never offer channel selection.
-                            let is_device = e.model.nodes.get(&p.node_id).is_some_and(|n| {
-                                (n.media_class == "Audio/Sink" || n.media_class == "Audio/Source")
-                                    && (n.name.starts_with("alsa_") || n.name.starts_with("bluez_"))
-                            });
+                            let is_device = e.model.nodes.get(&p.node_id).is_some_and(selectable_device);
                             e.model.ports.insert(global.id, p);
                             if e.built {
                                 e.reconcile();
@@ -2190,6 +2195,8 @@ fn session(
                     e.schedule_apps();
                 }
                 e.sent_targets.remove(&id);
+                let lost_device_port = e.model.ports.get(&id)
+                    .and_then(|p| e.model.nodes.get(&p.node_id)).is_some_and(selectable_device);
                 e.model.remove_global(id);
                 e.restored.remove(&id); // ids are reused
                 if e.metadata_id == Some(id) {
@@ -2206,6 +2213,9 @@ fn session(
                 // old one is gone; reconcile now that the name is unambiguous.
                 if e.built {
                     e.reconcile();
+                }
+                if e.built && lost_device_port {
+                    e.send_state();
                 }
                 if let Some(name) = removed_name {
                     // Drop stale proxies so the node re-binds if it reappears
@@ -2489,4 +2499,18 @@ mod tests {
         let sinks = ["alsa_output.gpu.hdmi-stereo-extra1", "alsa_output.gpu.hdmi-stereo", "alsa_output.gpu.iec958-stereo"];
         assert_eq!(resolve("alsa_output.gpu.hdmi-stereo-extra2", &sinks).as_deref(), Some("alsa_output.gpu.hdmi-stereo-extra1"));
     }
+}
+
+#[test]
+fn manual_source_picker_excludes_own_nodes_and_monitors() {
+    let visible = |name: &str, class: &str| selectable_device(&NodeInfo {
+        id: 1, serial: 1, name: name.into(), description: name.into(),
+        media_class: class.into(), app: String::new(), pcm_device: None,
+    });
+    assert!(visible("clean-voice", "Audio/Source"));
+    assert!(visible("bluez_output.1", "Audio/Sink"));
+    assert!(!visible("lm.bus.b2", "Audio/Source"));
+    assert!(!visible("alsa_output.1.monitor", "Audio/Source"));
+    assert!(!visible("external", "Audio/Sink"));
+    assert!(!visible("external", "Stream/Output/Audio"));
 }

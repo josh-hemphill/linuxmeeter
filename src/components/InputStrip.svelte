@@ -22,7 +22,10 @@
 
   let deviceOptions = $derived(
     strip.kind === "hardware"
-      ? mixer.devices.filter((d) => d.mediaClass === "Audio/Source").map((d) => ({ value: d.nodeName, label: d.description }))
+      ? mixer.devices
+          .filter((d) => d.mediaClass === "Audio/Source")
+          .filter((d) => ui.externalSources || d.nodeName === strip.hwKey || /^(alsa_|bluez_)/.test(d.nodeName))
+          .map((d) => ({ value: d.nodeName, label: /^(alsa_|bluez_)/.test(d.nodeName) ? d.description : "External · " + d.description }))
       : [],
   );
   let deviceDisplay = $derived(

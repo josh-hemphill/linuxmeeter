@@ -40,6 +40,7 @@ usage: linuxmeeter ctl <command> [args]
   profile-next | profile-prev    cycle through saved profiles
   show                           bring the window up
   list                           channels and profiles
+  status --json                  local routing and voice snapshot (schema 1)
 
 <channel> is a strip or bus name (as shown in the mixer, any case), a bus id
 (A1, A2, B1, B2) or a strip number (strip:3). Names change when you rename a
@@ -381,6 +382,24 @@ pub fn parse(args: &[String], state: &AppState) -> Result<Action, String> {
                 Action::Import(path)
             })
         }
+        "status" if rest == ["--json"] => {
+            // Meter samples and uncommitted slider values are not part of
+            // this snapshot. Keep actual app targets separate from intent.
+            let strips: Vec<_> = state.strips.iter().map(|s| serde_json::json!({
+                "id": s.id, "label": s.label, "kind": s.kind, "online": s.online,
+                "source": s.hw_key, "channels": s.channels, "routes": s.routes,
+                "voice": s.denoise, "effectiveHoldMs": s.denoise.effective_hold_ms(),
+                "blocked": state.blocked_mics.get(&s.id),
+            })).collect();
+            let buses: Vec<_> = state.buses.iter().map(|b| serde_json::json!({
+                "id": b.id, "label": b.label, "nodeOnline": b.online, "target": b.target_hw_key,
+            })).collect();
+            Ok(Action::Reply(serde_json::json!({
+                "version": 1, "profile": state.profile_name, "strips": strips,
+                "buses": buses, "apps": state.apps,
+            }).to_string()))
+        }
+        "status" => Err("usage: linuxmeeter ctl status --json".into()),
         "list" => Ok(Action::Reply(list(state))),
         "help" | "--help" | "-h" => Ok(Action::Reply(HELP.into())),
         other => Err(format!("unknown command \"{other}\"\n\n{HELP}")),
@@ -465,6 +484,20 @@ pub fn serve(listener: UnixListener, handle: impl Fn(Vec<String>) -> String + Se
 mod tests {
     use super::*;
     use lm_protocol::{BusId, BusState, EqParams, LimiterParams, StripKind, StripState};
+
+    #[test]
+    fn status_is_a_single_versioned_json_line() {
+        let mut s = state();
+        s.profile_name = "Night\nVoice".into();
+        s.blocked_mics.insert(s.strips[0].id, "provider missing".into());
+        let Action::Reply(line) = parse(&args(&["status", "--json"]), &s).unwrap() else { panic!() };
+        assert_eq!(line.lines().count(), 1);
+        let json: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(json["version"], 1);
+        assert_eq!(json["profile"], s.profile_name);
+        assert_eq!(json["strips"][0]["blocked"], "provider missing");
+        assert!(parse(&args(&["status", "--json", "unexpected"]), &s).is_err());
+    }
 
     fn state() -> AppState {
         let strip = |id, label: &str| StripState {
