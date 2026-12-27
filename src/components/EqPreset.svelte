@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { exportEq, previewEq, MAX_PRESET_SIZE } from "../lib/eqPreset";
+  import { describeBand, exportEq, previewEq, MAX_PRESET_SIZE } from "../lib/eqPreset";
   import type { EqParams } from "../lib/types";
 
   let { eq, apply }: { eq: EqParams; apply: (next: EqParams) => void } = $props();
@@ -21,7 +21,7 @@
   {#if preview.value}
     {@const next = preview.value}
     {#if preview.note}<p>{preview.note}</p>{/if}
-    <p>{next.enabled ? "On" : "Off"} · {next.bands.length} bands + 4 color bands · {next.bands.map((b) => b.kind.replace("_", " ") + " " + b.freqHz + " Hz " + b.gainDb + " dB Q " + b.q).join(", ")}</p>
+    <p>{next.enabled ? "On" : "Off"} · {next.bands.length} bands + 4 color bands · {next.bands.map(describeBand).join(", ")}</p>
     <button onclick={() => { apply(next); open = false; }}>Apply EQ and colors</button>
   {:else}
     <p role="alert">{text.length > MAX_PRESET_SIZE ? "Preset too large" : preview.error}</p>

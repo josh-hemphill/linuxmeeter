@@ -16,6 +16,15 @@ function readBand(input: unknown): EqBand {
   return { kind, freqHz, gainDb, q, slope };
 }
 
+export function describeBand(b: EqBand): string {
+  const label = b.kind.replace("_", " ") + " " + b.freqHz + " Hz";
+  if (b.kind === "band_pass") return label + " · 4 octaves";
+  const q = " Q " + b.q;
+  if (b.kind === "low_cut" || b.kind === "high_cut") return label + " ×" + ((b.slope ?? 0) + 1) + q;
+  if (b.kind === "notch") return label + q;
+  return label + " " + b.gainDb + " dB" + q;
+}
+
 export function exportEq(eq: EqParams): string {
   return JSON.stringify({ format: "linuxmeeter-eq", version: 1, eq }, null, 2);
 }
@@ -66,7 +75,11 @@ export function previewEq(text: string, current: EqParams) {
   } else {
     format = "Equalizer APO";
     let hasPreamp = false;
-    const kinds = new Map<string, EqBandKind>([["PK","peak"],["LS","low_shelf"],["HS","high_shelf"],["LP","high_cut"],["HP","low_cut"],["NO","notch"]]);
+    const kinds = new Map<string, EqBandKind>([
+      ["PK", "peak"], ["LS", "low_shelf"], ["LSC", "low_shelf"],
+      ["HS", "high_shelf"], ["HSC", "high_shelf"],
+      ["LP", "high_cut"], ["HP", "low_cut"], ["NO", "notch"],
+    ]);
     for (const line of text.split(/\r?\n/).map((s) => s.trim())) {
       if (!line || line.startsWith("#")) continue;
       const db = /^Preamp:\s*([+-]?\d+(?:\.\d+)?)\s*dB$/i.exec(line);
@@ -75,7 +88,8 @@ export function previewEq(text: string, current: EqParams) {
       if (!m) throw new Error("Unsupported APO line. Use parametric filters with frequency and Q.");
       if (m[1]!.toUpperCase() === "OFF") continue;
       const kind = kinds.get(m[2]!.toUpperCase());
-      if (kind && ["peak","low_shelf","high_shelf"].includes(kind) && !m[4]) throw new Error("Missing gain.");
+      if (!kind) throw new Error("Unsupported APO filter " + m[2] + ".");
+      if (["peak","low_shelf","high_shelf"].includes(kind) && !m[4]) throw new Error("Missing gain.");
       bands.push(readBand({kind, freqHz: Number(m[3]), gainDb: Number(m[4] ?? 0), q: Number(m[5])}));
     }
   }

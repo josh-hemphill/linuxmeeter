@@ -53,8 +53,8 @@
         title="Add a bus"
         disabled={freeA + freeB === 0}
         choices={[
-          { label: freeA ? "Hardware output (A)" : "Hardware output (A) — all 4 in use", disabled: !freeA, onpick: () => mixer.addBus(true) },
-          { label: freeB ? "Virtual microphone (B)" : "Virtual microphone (B) — all 3 in use", disabled: !freeB, onpick: () => mixer.addBus(false) },
+          { label: freeA ? "Hardware output (A)" : "Hardware output (A) — all in use", disabled: !freeA, onpick: () => mixer.addBus(true) },
+          { label: freeB ? "Virtual microphone (B)" : "Virtual microphone (B) — all in use", disabled: !freeB, onpick: () => mixer.addBus(false) },
         ]}
       />
     </div>
