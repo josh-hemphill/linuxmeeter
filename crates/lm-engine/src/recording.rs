@@ -9,8 +9,12 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::meter::MeterTap;
+use crate::studio_audio::PcmStream;
 use pipewire::core::CoreRc;
+use pipewire::{
+    properties::properties,
+    stream::{StreamListener, StreamRc},
+};
 
 pub(crate) const RATE: u32 = 48_000;
 const FRAMES: usize = 65536;
@@ -21,6 +25,7 @@ pub(crate) struct Queue {
     frames: Box<[AtomicU32]>,
     read: AtomicUsize,
     written: AtomicUsize,
+    negotiated: AtomicBool,
     failed: AtomicBool,
     stop: AtomicBool,
 }
@@ -31,6 +36,7 @@ impl Queue {
             frames: (0..FRAMES).map(|_| AtomicU32::new(0)).collect(),
             read: AtomicUsize::new(0),
             written: AtomicUsize::new(0),
+            negotiated: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         }
@@ -41,23 +47,32 @@ impl Queue {
     }
 
     pub(crate) fn push(&self, samples: &[f32], channels: usize, rate: u32) {
+        let (frames, tail) = samples.as_chunks::<2>();
+        if channels != 2 || rate != RATE || !tail.is_empty() {
+            return self.fail();
+        }
+        let pcm = |s: f32| (s * 32768.0) as i16 as u16 as u32;
+        self.publish(
+            frames
+                .iter()
+                .map(|pair| pcm(pair[0]) | (pcm(pair[1]) << 16)),
+        );
+    }
+
+    fn publish(&self, frames: impl ExactSizeIterator<Item = u32>) {
         if self.failed.load(Relaxed) || self.stop.load(Relaxed) {
             return;
         }
         let start = self.written.load(Relaxed);
         let used = start.wrapping_sub(self.read.load(Acquire));
-        let (frames, tail) = samples.as_chunks::<2>();
-        if channels != 2 || rate != RATE || !tail.is_empty() || frames.len() > FRAMES - used {
-            self.fail();
-            return;
+        let count = frames.len();
+        if count > FRAMES.saturating_sub(used) {
+            return self.fail();
         }
-        let pcm = |s: f32| (s * 32768.0) as i16 as u16 as u32;
-        for (i, pair) in frames.iter().enumerate() {
-            self.frames[start.wrapping_add(i) % FRAMES]
-                .store(pcm(pair[0]) | (pcm(pair[1]) << 16), Relaxed);
+        for (i, frame) in frames.enumerate() {
+            self.frames[start.wrapping_add(i) % FRAMES].store(frame, Relaxed);
         }
-        self.written
-            .store(start.wrapping_add(frames.len()), Release);
+        self.written.store(start.wrapping_add(count), Release);
     }
 
     fn drain(&self, bytes: &mut Vec<u8>) {
@@ -138,10 +153,98 @@ fn drain_wav(file: &mut (impl Write + Seek), queue: &Queue, limit: u32) -> io::R
     result
 }
 
+fn recordable(info: &libspa::param::audio::AudioInfoRaw) -> bool {
+    info.format() == libspa::param::audio::AudioFormat::F32LE
+        && info.channels() == 2
+        && info.rate() == RATE
+}
+
+pub(crate) struct Capture {
+    pub node_name: String,
+    // Unregister the main-loop format listener before disconnecting so a
+    // normal teardown's final Format(None) cannot fail the file.
+    _format: StreamListener<()>,
+    _pcm: PcmStream,
+}
+
+impl Capture {
+    fn open(core: CoreRc, queue: Arc<Queue>) -> io::Result<Self> {
+        let name = "lm.meter.record";
+        let stream = StreamRc::new(
+            core,
+            name,
+            properties! {
+                "media.type" => "Audio", "media.category" => "Capture",
+                "node.name" => name, "node.autoconnect" => "false",
+                "node.passive" => "false", "node.virtual" => "true",
+                "state.restore-props" => "false"
+            },
+        )
+        .map_err(|e| io::Error::other(e.to_string()))?;
+        let format = queue.clone();
+        let listener = stream
+            .add_local_listener::<()>()
+            .param_changed(move |_, _, id, param| {
+                if id != libspa::param::ParamType::Format.as_raw() {
+                    return;
+                }
+                let mut info = libspa::param::audio::AudioInfoRaw::new();
+                let valid = param.is_some_and(|p| info.parse(p).is_ok() && recordable(&info));
+                let had_format = format.negotiated.swap(valid, AcqRel);
+                if !valid && (param.is_some() || had_format) {
+                    format.fail();
+                }
+            })
+            .register()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let pcm = PcmStream::connect(stream, libspa::utils::Direction::Input, move |stream| {
+            let Some(mut buffer) = stream.dequeue_buffer() else {
+                return;
+            };
+            let [data] = buffer.datas_mut() else {
+                return queue.fail();
+            };
+            let chunk = data.chunk();
+            if chunk
+                .flags()
+                .contains(libspa::buffer::ChunkFlags::CORRUPTED)
+            {
+                return queue.fail();
+            }
+            let size = chunk.size() as usize;
+            if size == 0 {
+                return;
+            }
+            if !queue.negotiated.load(Acquire) {
+                return queue.fail();
+            }
+            // SPA marks silence without guaranteeing that the mapped
+            // buffer was cleared. Never copy a previous block into the WAV.
+            let empty = chunk.flags().bits() as u32 & libspa::sys::SPA_CHUNK_FLAG_EMPTY != 0;
+            let offset = chunk.offset() as usize;
+            let stride = chunk.stride();
+            match data
+                .data()
+                .and_then(|b| crate::meter::audio_chunk(b, offset, size, stride, 2))
+            {
+                Some(samples) if empty => queue.publish(std::iter::repeat_n(0, samples.len() / 2)),
+                Some(samples) => queue.push(samples, 2, RATE),
+                None => queue.fail(),
+            }
+        })
+        .map_err(io::Error::other)?;
+        Ok(Self {
+            node_name: name.into(),
+            _format: listener,
+            _pcm: pcm,
+        })
+    }
+}
+
 pub(crate) struct Recording {
     pub source: String,
     pub stopped_hidden: bool,
-    pub tap: Option<MeterTap>,
+    pub tap: Option<Capture>,
     queue: Arc<Queue>,
     worker: Option<JoinHandle<io::Result<()>>>,
 }
@@ -149,8 +252,7 @@ pub(crate) struct Recording {
 impl Recording {
     pub fn start(core: CoreRc, source: String, path: PathBuf) -> io::Result<Self> {
         let queue = Arc::new(Queue::new());
-        let tap =
-            MeterTap::recorder(core, queue.clone()).map_err(|e| io::Error::other(e.to_string()))?;
+        let tap = Capture::open(core, queue.clone())?;
         let output = queue.clone();
         let worker = thread::Builder::new()
             .name("wav-writer".into())
@@ -197,6 +299,24 @@ impl Drop for Recording {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wav_requires_interleaved_stereo_float_at_48k() {
+        use libspa::param::audio::{AudioFormat, AudioInfoRaw};
+        let mut info = AudioInfoRaw::new();
+        info.set_format(AudioFormat::F32LE);
+        info.set_rate(48_000);
+        info.set_channels(2);
+        assert!(recordable(&info));
+        info.set_rate(44_100);
+        assert!(!recordable(&info));
+        info.set_rate(48_000);
+        info.set_channels(1);
+        assert!(!recordable(&info));
+        info.set_channels(2);
+        info.set_format(AudioFormat::S16LE);
+        assert!(!recordable(&info));
+    }
 
     #[test]
     fn stereo_pcm_wraps_clips_and_rejects_overrun() {
@@ -270,3 +390,6 @@ mod tests {
         std::fs::remove_dir(dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod stall;

@@ -153,8 +153,6 @@ struct TapState {
 pub struct MeterTap {
     pub node_name: String,
     pub accum: Arc<MeterAccum>,
-    // Unregister before destroying the stream. Its final Format(None)
-    // is normal teardown, not a live recording format loss.
     _listener: StreamListener<TapState>,
     _stream: StreamRc,
 }
@@ -172,27 +170,13 @@ impl MeterTap {
         key: &str,
         spectrum: Arc<AtomicBool>,
     ) -> Result<Self, pipewire::Error> {
-        Self::open(core, key, spectrum, None)
-    }
-
-    pub(crate) fn recorder(core: CoreRc, queue: Arc<crate::recording::Queue>) -> Result<Self, pipewire::Error> {
-        Self::open(core, "record", Arc::default(), Some(queue))
-    }
-
-    fn open(
-        core: CoreRc,
-        key: &str,
-        spectrum: Arc<AtomicBool>,
-        recording: Option<Arc<crate::recording::Queue>>,
-    ) -> Result<Self, pipewire::Error> {
-        let record = recording.is_some();
         let node_name = format!("lm.meter.{key}");
         let props = properties! {
             *pipewire::keys::MEDIA_TYPE => "Audio",
             *pipewire::keys::MEDIA_CATEGORY => "Capture",
             *pipewire::keys::NODE_NAME => node_name.as_str(),
             *pipewire::keys::NODE_AUTOCONNECT => "false",
-            *pipewire::keys::NODE_PASSIVE => if record { "false" } else { "true" },
+            *pipewire::keys::NODE_PASSIVE => "true",
             "node.virtual" => "true",
         };
         let stream = StreamRc::new(core, &node_name, props)?;
@@ -200,9 +184,8 @@ impl MeterTap {
 
         let accum_cb = accum.clone();
         // Channel count and rate are learned from the negotiated format.
-        let format_queue = recording.clone();
         let tap_state = TapState {
-            channels: if record { 0 } else { 2 },
+            channels: 2,
             rate: 48_000,
             bank: BandBank::new(48_000),
         };
@@ -214,17 +197,6 @@ impl MeterTap {
                 }
                 let mut info = libspa::param::audio::AudioInfoRaw::new();
                 let parsed = param.is_some_and(|p| info.parse(p).is_ok());
-                if let Some(queue) = &format_queue {
-                    // An initial unset format is normal. Never reuse a prior
-                    // negotiation after a malformed or withdrawn format.
-                    if !parsed || !recordable(&info) {
-                        if param.is_some() || st.channels != 0 {
-                            queue.fail();
-                        }
-                        st.channels = 0;
-                        return;
-                    }
-                }
                 if parsed && info.channels() > 0 {
                     st.channels = info.channels();
                     if info.rate() > 0 {
@@ -237,7 +209,6 @@ impl MeterTap {
                     let n_ch = st.channels.max(1) as usize;
                     let datas = buffer.datas_mut();
                     let Some(data) = datas.first_mut() else {
-                        if let Some(queue) = &recording { queue.fail(); }
                         continue;
                     };
                     let size = data.chunk().size() as usize;
@@ -245,13 +216,8 @@ impl MeterTap {
                     let offset = data.chunk().offset() as usize;
                     let stride = data.chunk().stride();
                     let Some(floats) = data.data().and_then(|buf| audio_chunk(buf, offset, size, stride, n_ch)) else {
-                        if let Some(queue) = &recording { queue.fail(); }
                         continue;
                     };
-                    if let Some(queue) = &recording {
-                        queue.push(floats, n_ch, st.rate);
-                        continue;
-                    }
                     for ch in 0..n_ch.min(2) {
                         let mut peak = 0f32;
                         let mut sum_sq = 0f64;
@@ -288,7 +254,6 @@ impl MeterTap {
         let mut audio_info = libspa::param::audio::AudioInfoRaw::new();
         audio_info.set_format(libspa::param::audio::AudioFormat::F32LE);
         audio_info.set_channels(2);
-        if record { audio_info.set_rate(crate::recording::RATE); }
         let mut position = [0u32; libspa::sys::SPA_AUDIO_MAX_CHANNELS as usize];
         position[0] = libspa::sys::SPA_AUDIO_CHANNEL_FL;
         position[1] = libspa::sys::SPA_AUDIO_CHANNEL_FR;
@@ -318,14 +283,8 @@ impl MeterTap {
     }
 }
 
-fn recordable(info: &libspa::param::audio::AudioInfoRaw) -> bool {
-    info.format() == libspa::param::audio::AudioFormat::F32LE
-        && info.channels() == 2
-        && info.rate() == crate::recording::RATE
-}
-
 /// Require whole interleaved frames. A zero stride means unspecified.
-fn audio_chunk(buf: &[u8], offset: usize, size: usize, stride: i32, channels: usize) -> Option<&[f32]> {
+pub(crate) fn audio_chunk(buf: &[u8], offset: usize, size: usize, stride: i32, channels: usize) -> Option<&[f32]> {
     let frame = channels.checked_mul(std::mem::size_of::<f32>())?;
     if frame == 0 || !size.is_multiple_of(frame) || (stride != 0 && stride as usize != frame) {
         return None;
@@ -355,24 +314,6 @@ fn bytemuck_cast(bytes: &[u8]) -> &[f32] {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn wav_requires_interleaved_stereo_float_at_48k() {
-        use libspa::param::audio::{AudioFormat, AudioInfoRaw};
-        let mut info = AudioInfoRaw::new();
-        info.set_format(AudioFormat::F32LE);
-        info.set_rate(48_000);
-        info.set_channels(2);
-        assert!(recordable(&info));
-        info.set_rate(44_100);
-        assert!(!recordable(&info));
-        info.set_rate(48_000);
-        info.set_channels(1);
-        assert!(!recordable(&info));
-        info.set_channels(2);
-        info.set_format(AudioFormat::S16LE);
-        assert!(!recordable(&info));
-    }
 
     #[test]
     fn never_truncate_or_reinterpret_a_bad_audio_chunk() {

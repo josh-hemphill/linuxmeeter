@@ -55,7 +55,7 @@ test-ui: ## Frontend unit tests (vitest)
 
 test-audio: ## Integration tests against a private throwaway PipeWire daemon
 	./scripts/with-test-daemon.sh \
-		$(CARGO) test -p lm-engine --test audio -- --ignored --test-threads=1
+		$(CARGO) test -p lm-engine --lib --test audio -- --ignored --test-threads=1
 
 test-all: test test-audio ## Everything, including the audio integration tests
 

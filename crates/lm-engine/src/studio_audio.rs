@@ -3,7 +3,7 @@
 use pipewire::{
     core::CoreRc,
     properties::properties,
-    stream::{StreamFlags, StreamListener, StreamRc},
+    stream::{Stream, StreamFlags, StreamListener, StreamRc},
 };
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -97,11 +97,74 @@ pub fn room() -> io::Result<Arc<File>> {
     Ok(Arc::new(file))
 }
 
+/// Interleaved 48 kHz stereo. Keep the data-thread callback on its own
+/// listener: pipewire-rs hands each listener mutable access to its state.
+/// Never register control-loop callbacks on this listener.
+pub(crate) struct PcmStream {
+    _listener: StreamListener<()>,
+    stream: StreamRc,
+}
+
+impl PcmStream {
+    pub fn connect(
+        stream: StreamRc,
+        direction: libspa::utils::Direction,
+        mut process: impl FnMut(&Stream) + Send + 'static,
+    ) -> Result<Self, String> {
+        let listener = stream
+            .add_local_listener::<()>()
+            .process(move |s, _| process(s))
+            .register()
+            .map_err(|e| e.to_string())?;
+        let mut info = libspa::param::audio::AudioInfoRaw::new();
+        info.set_format(libspa::param::audio::AudioFormat::F32LE);
+        info.set_rate(crate::recording::RATE);
+        info.set_channels(2);
+        let mut pos = [0; libspa::sys::SPA_AUDIO_MAX_CHANNELS as usize];
+        pos[0] = libspa::sys::SPA_AUDIO_CHANNEL_FL;
+        pos[1] = libspa::sys::SPA_AUDIO_CHANNEL_FR;
+        info.set_position(pos);
+        let obj = libspa::pod::Object {
+            type_: libspa::utils::SpaTypes::ObjectParamFormat.as_raw(),
+            id: libspa::param::ParamType::EnumFormat.as_raw(),
+            properties: info.into(),
+        };
+        let bytes = libspa::pod::serialize::PodSerializer::serialize(
+            io::Cursor::new(Vec::new()),
+            &libspa::pod::Value::Object(obj),
+        )
+        .map_err(|_| "Cannot prepare PCM format")?
+        .0
+        .into_inner();
+        let mut params = [libspa::pod::Pod::from_bytes(&bytes).ok_or("Invalid PCM format")?];
+        let pcm = Self {
+            _listener: listener,
+            stream,
+        };
+        pcm.stream
+            .connect(
+                direction,
+                None,
+                StreamFlags::MAP_BUFFERS | StreamFlags::RT_PROCESS,
+                &mut params,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(pcm)
+    }
+}
+
+impl Drop for PcmStream {
+    fn drop(&mut self) {
+        // Stop data-loop processing before freeing the callback and its
+        // captured buffers, including on a failed connect or server loss.
+        let _ = self.stream.disconnect();
+    }
+}
+
 pub(crate) struct Player {
     pub ready: Arc<AtomicBool>,
     pub done: Arc<AtomicBool>,
-    _listener: StreamListener<usize>,
-    _stream: StreamRc,
+    _stream: PcmStream,
 }
 
 impl Player {
@@ -140,9 +203,9 @@ impl Player {
         let ready = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
         let (go, end) = (ready.clone(), done.clone());
-        let listener = stream
-            .add_local_listener_with_user_data(0usize)
-            .process(move |stream, cursor| {
+        let mut cursor = 0;
+        let pcm_stream =
+            PcmStream::connect(stream, libspa::utils::Direction::Output, move |stream| {
                 let Some(mut b) = stream.dequeue_buffer() else {
                     return;
                 };
@@ -163,10 +226,10 @@ impl Player {
                         source.render(out);
                     }
                 } else if go.load(Ordering::Acquire) {
-                    if *cursor == pcm.len() {
+                    if cursor == pcm.len() {
                         end.store(true, Ordering::Release);
                     }
-                    for (src, dst) in pcm[*cursor..]
+                    for (src, dst) in pcm[cursor..]
                         .as_chunks::<2>()
                         .0
                         .iter()
@@ -174,50 +237,18 @@ impl Player {
                     {
                         let value = i16::from_le_bytes(*src) as f32 * (gain / 32768.);
                         dst.copy_from_slice(&value.to_le_bytes());
-                        *cursor += 2;
+                        cursor += 2;
                     }
                 }
                 let chunk = data.chunk_mut();
                 *chunk.offset_mut() = 0;
                 *chunk.stride_mut() = 8;
                 *chunk.size_mut() = (frames * 8) as u32;
-            })
-            .register()
-            .map_err(|e| e.to_string())?;
-        let mut info = libspa::param::audio::AudioInfoRaw::new();
-        info.set_format(libspa::param::audio::AudioFormat::F32LE);
-        info.set_rate(48000);
-        info.set_channels(2);
-        let mut pos = [0; libspa::sys::SPA_AUDIO_MAX_CHANNELS as usize];
-        pos[0] = libspa::sys::SPA_AUDIO_CHANNEL_FL;
-        pos[1] = libspa::sys::SPA_AUDIO_CHANNEL_FR;
-        info.set_position(pos);
-        let obj = libspa::pod::Object {
-            type_: libspa::utils::SpaTypes::ObjectParamFormat.as_raw(),
-            id: libspa::param::ParamType::EnumFormat.as_raw(),
-            properties: info.into(),
-        };
-        let bytes = libspa::pod::serialize::PodSerializer::serialize(
-            io::Cursor::new(Vec::new()),
-            &libspa::pod::Value::Object(obj),
-        )
-        .map_err(|_| "Cannot prepare PCM format")?
-        .0
-        .into_inner();
-        let mut params = [libspa::pod::Pod::from_bytes(&bytes).ok_or("Invalid PCM format")?];
-        stream
-            .connect(
-                libspa::utils::Direction::Output,
-                None,
-                StreamFlags::MAP_BUFFERS,
-                &mut params,
-            )
-            .map_err(|e| e.to_string())?;
+            })?;
         Ok(Self {
             ready,
             done,
-            _listener: listener,
-            _stream: stream,
+            _stream: pcm_stream,
         })
     }
 }

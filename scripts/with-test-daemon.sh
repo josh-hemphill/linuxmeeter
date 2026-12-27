@@ -15,6 +15,12 @@ if ! command -v pipewire >/dev/null 2>&1; then
     exit 127
 fi
 
+quantum=${LM_TEST_QUANTUM:-1024}
+case "$quantum" in
+    128|256|512|1024) ;;
+    *) echo "LM_TEST_QUANTUM must be 128, 256, 512 or 1024" >&2; exit 2 ;;
+esac
+
 DIR=$(mktemp -d "${TMPDIR:-/tmp}/linuxmeeter-test.XXXXXX")
 DAEMON_PID=""
 
@@ -33,12 +39,12 @@ chmod 700 "$DIR/run"
 # Drop-in over the distro's stock pipewire.conf: fixed clock (so metering maths
 # are predictable) plus one null sink named alsa_output.* — the engine only
 # treats alsa_/bluez_ nodes as real devices.
-cat > "$DIR/config/pipewire/pipewire.conf.d/10-linuxmeeter-test.conf" <<'EOF'
+cat > "$DIR/config/pipewire/pipewire.conf.d/10-linuxmeeter-test.conf" <<EOF
 context.properties = {
     default.clock.rate        = 48000
-    default.clock.quantum     = 1024
-    default.clock.min-quantum = 1024
-    default.clock.max-quantum = 1024
+    default.clock.quantum     = $quantum
+    default.clock.min-quantum = $quantum
+    default.clock.max-quantum = $quantum
 }
 context.objects = [
     { factory = adapter
@@ -85,6 +91,7 @@ filter.properties = {
 EOF
 done
 
+export PIPEWIRE_RUNTIME_DIR="$DIR/run"
 XDG_RUNTIME_DIR="$DIR/run" XDG_CONFIG_HOME="$DIR/config" PIPEWIRE_CORE=lm-test \
     pipewire </dev/null >"$DIR/daemon.log" 2>&1 &
 DAEMON_PID=$!
