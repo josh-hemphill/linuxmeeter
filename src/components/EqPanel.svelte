@@ -370,6 +370,8 @@
     justify-content: center;
   }
   .panel {
+    max-height: calc(100vh - 24px);
+    overflow-y: auto;
     width: 480px;
     background: var(--bg-2);
     border: 1px solid var(--border-1);

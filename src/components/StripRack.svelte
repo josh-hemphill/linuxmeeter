@@ -1,6 +1,5 @@
 <script lang="ts">
   import { mixer } from "../lib/state/mixer.svelte";
-  import { setContentSize } from "../lib/window";
   import InputStrip from "./InputStrip.svelte";
   import BusStrip from "./BusStrip.svelte";
   import RackGlow from "./RackGlow.svelte";
@@ -19,30 +18,9 @@
 
   let channels = $derived(mixer.strips.length + mixer.buses.length);
 
-  const WINDOW_H = 800;
-  let rack: HTMLElement;
-
-  // The window is non-resizable; fit it to the strip content whenever the
-  // strip/bus population changes.
-  $effect(() => {
-    void mixer.strips.length;
-    void mixer.buses.length;
-    if (!rack) return;
-    requestAnimationFrame(() => {
-      const groups = Array.from(rack.querySelectorAll<HTMLElement>(".group"));
-      if (groups.length === 0) return;
-      const css = getComputedStyle(rack); // differs between themes
-      const width = 
-        groups.reduce((sum, g) => sum + g.offsetWidth, 0) +
-        parseFloat(css.columnGap) * (groups.length - 1) +
-        parseFloat(css.paddingLeft) +
-        parseFloat(css.paddingRight);
-      void setContentSize(width, WINDOW_H);
-    });
-  });
 </script>
 
-<main class="rack" bind:this={rack}>
+<main class="rack">
   {#if themeOf(ui.theme).glow}<RackGlow />{/if}
   <section class="group">
     <div class="grouplabel">
@@ -97,7 +75,8 @@
     gap: 16px;
     padding: 16px;
     background: var(--bg-1);
-    overflow: hidden;
+    min-height: 0;
+    overflow: auto;
   }
   .group {
     position: relative;
@@ -105,7 +84,8 @@
     flex-direction: column;
     gap: 8px;
     flex: none;
-    contain: layout paint style;
+    min-height: 650px;
+    contain: layout style;
   }
   .grouplabel {
     display: flex;
