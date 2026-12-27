@@ -49,6 +49,7 @@ struct State {
     // Keep short-lived links too. Serial numbers survive global ID reuse.
     seen_links: Vec<(u64, u64)>,
     seen_routes: Vec<(String, String)>,
+    session_nodes_seen: usize,
     model: GraphModel,
     links: LinkManager,
     /// Node names we want proxies for, so params can be written to them.
@@ -85,6 +86,7 @@ impl Rig {
         let state = Rc::new(RefCell::new(State {
             seen_links: vec![],
             seen_routes: vec![],
+            session_nodes_seen: 0,
             model: GraphModel::default(),
             links: LinkManager::default(),
             wanted: HashSet::new(),
@@ -107,6 +109,9 @@ impl Rig {
                             let Some(props) = global.props else { return };
                             let Some(n) = parse::node(global.id, props) else { return };
                             let name = n.name.clone();
+                            if name.starts_with("lm.session.") {
+                                s.session_nodes_seen += 1;
+                            }
                             s.model.nodes.insert(global.id, n);
                             if s.wanted.contains(&name) && !s.nodes.contains_key(&name) {
                                 if let Some(registry) = registry_weak.upgrade() {
@@ -2688,6 +2693,62 @@ fn shared_returns_are_withdrawn() {
             rig.settle(250);
             e.snapshot();
         }
+    }
+    e.stop();
+    clear_config();
+}
+
+#[test]
+#[ignore = "private test daemon only"]
+fn duplicate_sessions_and_hidden_window_do_not_leave_routes() {
+    use lm_protocol::{studio::Effect, EngineCommand};
+    let (rig, mut e, a, b) = studio_rig();
+    let listen = || Studio::Listen {
+        source: b.id,
+        output: a.id,
+    };
+    let echo = || Studio::Return {
+        effect: Effect::Echo,
+        inputs: vec![1],
+        outputs: vec![b.id],
+        level: -18,
+    };
+    let playback = || Local::Play {
+        outputs: vec![a.id],
+        gain: -18,
+        pcm: vec![0; 192000 * 3].into(),
+    };
+    let direct = |on| EngineCommand::SetRoute {
+        strip: 1,
+        bus: a.id,
+        on,
+    };
+    e.send(direct(true));
+    assert!(e.studio(listen()).unwrap_err().contains("duplicate"));
+    e.send(direct(false));
+    for hidden in [false, true] {
+        e.studio(listen()).unwrap();
+        e.studio(echo()).unwrap();
+        e.local(playback()).unwrap();
+        rig.settle(550);
+        let count = rig.state.borrow().session_nodes_seen;
+        assert!(count > 0);
+        assert_eq!(e.studio(listen()).unwrap_err(), "Stop listen first");
+        assert_eq!(e.studio(echo()).unwrap_err(), "Stop echo first");
+        assert_eq!(e.local(playback()).unwrap_err(), "Stop play first");
+        rig.settle(250);
+        assert_eq!(rig.state.borrow().session_nodes_seen, count);
+        let stale = e.state.studio.generation;
+        if hidden {
+            e.send(EngineCommand::Hidden);
+        } else {
+            e.studio(Studio::StopAll).unwrap();
+        }
+        rig.settle(550);
+        e.snapshot();
+        assert_ne!(e.state.studio.generation, stale);
+        assert!(e.state.studio.sessions.is_empty());
+        assert!(rig.node_names_starting_with("lm.session.").is_empty());
     }
     e.stop();
     clear_config();

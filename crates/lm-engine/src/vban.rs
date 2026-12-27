@@ -15,6 +15,18 @@ pub(crate) struct Ring {
     read: AtomicUsize,
 }
 impl Ring {
+    fn new() -> Self {
+        Self {
+            samples: (0..FRAMES).map(|_| AtomicU32::new(0)).collect(),
+            read: AtomicUsize::new(0),
+            write: AtomicUsize::new(0),
+        }
+    }
+
+    fn discard(&self) {
+        self.read.store(self.write.load(Acquire), Release);
+    }
+
     fn push(&self, data: &[u8]) {
         let w = self.write.load(Relaxed);
         let used = w.wrapping_sub(self.read.load(Acquire));
@@ -36,7 +48,15 @@ impl Ring {
                 s.copy_from_slice(&v.to_le_bytes());
             }
         }
-        self.read.store(r.wrapping_add(n), Release);
+        // A route reset takes precedence over a callback finishing with
+        // the previous cursor. Never publish that buffer or rewind the ring.
+        if self
+            .read
+            .compare_exchange(r, r.wrapping_add(n), Release, Relaxed)
+            .is_err()
+        {
+            out.fill(0);
+        }
     }
 }
 
@@ -74,11 +94,7 @@ impl Receiver {
             socket,
             sender,
             name: id,
-            ring: Arc::new(Ring {
-                samples: (0..FRAMES).map(|_| AtomicU32::new(0)).collect(),
-                read: AtomicUsize::new(0),
-                write: AtomicUsize::new(0),
-            }),
+            ring: Arc::new(Ring::new()),
             last: None,
             running: false,
         })
@@ -89,7 +105,7 @@ impl Receiver {
     pub fn tick(&mut self, active: bool) -> io::Result<()> {
         let play = active && self.running;
         if !play {
-            self.ring.read.store(self.ring.write.load(Acquire), Release);
+            self.ring.discard();
             self.last = None;
         }
         let mut packet = [0; 1053];
@@ -124,6 +140,19 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn route_reset_discards_the_previous_stream_before_new_samples() {
+        let ring = Ring::new();
+        ring.push(&[1, 0, 2, 0, 3, 0, 4, 0]);
+        ring.discard();
+        ring.push(&[0, 64, 0, 192]);
+        let mut out = [0; 16];
+        ring.render(&mut out);
+        assert_eq!(&out[..4], &0.5f32.to_le_bytes());
+        assert_eq!(&out[4..8], &(-0.5f32).to_le_bytes());
+        assert_eq!(out[8..], [0; 8]);
+    }
+
     #[test]
     fn reject_truncation_names_and_wrong_format() {
         let mut b = [0; 32];

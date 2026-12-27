@@ -56,7 +56,12 @@ pub struct GraphModel {
 
 impl GraphModel {
     pub fn node_by_name(&self, name: &str) -> Option<&NodeInfo> {
-        self.nodes.values().find(|n| n.name == name)
+        // A replacement may register before the previous module leaves.
+        // Prefer the newest instance regardless of HashMap iteration order.
+        self.nodes
+            .values()
+            .filter(|n| n.name == name)
+            .max_by_key(|n| (n.serial, n.id))
     }
 
     /// Ports of a node in a given direction, keyed by channel.
@@ -129,5 +134,32 @@ pub mod parse {
             input_node: props.get("link.input.node")?.parse().ok()?,
             input_port: props.get("link.input.port")?.parse().ok()?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_names_follow_the_newest_serial_even_with_a_recycled_id() {
+        let mut graph = GraphModel::default();
+        for (id, serial) in [(20, 91), (10, 92)] {
+            graph.nodes.insert(
+                id,
+                NodeInfo {
+                    id,
+                    serial,
+                    name: "lm.strip.1.cap".into(),
+                    description: String::new(),
+                    media_class: "Stream/Input/Audio".into(),
+                    app: String::new(),
+                    pcm_device: None,
+                },
+            );
+        }
+        assert_eq!(graph.node_by_name("lm.strip.1.cap").unwrap().id, 10);
+        graph.remove_global(20);
+        assert_eq!(graph.node_by_name("lm.strip.1.cap").unwrap().id, 10);
     }
 }

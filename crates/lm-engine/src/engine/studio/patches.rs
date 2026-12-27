@@ -270,6 +270,13 @@ impl Engine {
         }
     }
 
+    fn check_slot(&self, key: &str) -> Result<(), String> {
+        if self.studio.patches.contains_key(key) {
+            return Err(format!("Stop {key} first"));
+        }
+        Ok(())
+    }
+
     pub(super) fn patch_command(&mut self, request: Request) -> Result<(), String> {
         use Action::*;
         let mut impulse = None;
@@ -289,6 +296,7 @@ impl Engine {
                 return Ok(());
             }
             Request::Action(Listen { source, output }) => {
+                self.check_slot("listen")?;
                 if source.is_hardware() || !output.is_hardware() {
                     return Err("Listen requires B to A".into());
                 }
@@ -344,6 +352,7 @@ impl Engine {
                 } else {
                     "room"
                 };
+                self.check_slot(key)?;
                 (
                     key,
                     self.processor(src, dest, Some(effect), gain, impulse)?,
@@ -351,6 +360,7 @@ impl Engine {
                 )
             }
             Request::Play { pcm, outputs, gain } => {
+                self.check_slot("play")?;
                 if !(-60..=0).contains(&gain) {
                     return Err("Invalid playback gain".into());
                 }
@@ -455,9 +465,7 @@ impl Engine {
             }
             _ => return Err("Invalid local action".into()),
         };
-        if self.studio.patches.contains_key(key) {
-            return Err(format!("Stop {key} first"));
-        }
+        debug_assert!(!self.studio.patches.contains_key(key));
         self.app.studio.notice = None;
         self.attach(key, patch, label);
         Ok(())
