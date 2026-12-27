@@ -1444,24 +1444,22 @@ impl Engine {
 
     // ---- command handling ---------------------------------------------------
 
-    fn start_recording(&mut self, profile: String, id: BusId, path: std::path::PathBuf) {
-        if self.recording.is_some() { return; }
-        let Some(bus) = self.app.buses.iter().find(|b| b.id == id && b.online && profile == self.app.profile_name) else {
-            self.app.recording_message = Some("The selected bus is no longer available".into());
-            self.send_state();
-            return;
-        };
-        match crate::recording::Recording::start(self.core.clone(), bus.tap_node(), path) {
-            Ok(r) => {
-                self.links.set_route(&r.source, &r.tap.as_ref().unwrap().node_name, true);
-                self.recording = Some(r);
-                self.app.recording = Some(id);
-                self.app.recording_message = None;
-                self.reconcile();
-            }
-            Err(e) => self.app.recording_message = Some(format!("Cannot record: {e}")),
+    fn start_recording(&mut self, profile: String, id: BusId, path: std::path::PathBuf) -> Result<(), String> {
+        if self.recording.is_some() {
+            return Err("Wait for the current recording to finish".into());
         }
+        let Some(bus) = self.app.buses.iter().find(|b| b.id == id && b.online && profile == self.app.profile_name) else {
+            return Err("The selected bus is no longer available".into());
+        };
+        let r = crate::recording::Recording::start(self.core.clone(), bus.tap_node(), path)
+            .map_err(|e| format!("Cannot record: {e}"))?;
+        self.links.set_route(&r.source, &r.tap.as_ref().unwrap().node_name, true);
+        self.recording = Some(r);
+        self.app.recording = Some(id);
+        self.app.recording_message = None;
+        self.reconcile();
         self.send_state();
+        Ok(())
     }
 
     fn stop_recording(&mut self) {
@@ -1481,6 +1479,7 @@ impl Engine {
         self.stop_recording();
         if let Some(mut r) = self.recording.take() {
             self.app.recording_message = Some(match r.finish() {
+                Ok(()) if r.stopped_hidden => "WAV saved. Recording stopped because the mixer was no longer visible.".into(),
                 Ok(()) => "WAV saved".into(),
                 Err(e) => format!("Recording stopped: {e}"),
             });
@@ -1489,9 +1488,12 @@ impl Engine {
 
     fn handle(&mut self, cmd: EngineCommand) {
         match cmd {
-            EngineCommand::StartRecording { profile, bus, path } => self.start_recording(profile, bus, path),
-            EngineCommand::StopRecording => {
-                if self.recording.is_some() {
+            EngineCommand::StartRecording { profile, bus, path, reply } => {
+                let _ = reply.send(self.start_recording(profile, bus, path));
+            }
+            EngineCommand::StopRecording { hidden } => {
+                if let Some(r) = self.recording.as_mut().filter(|r| r.tap.is_some()) {
+                    r.stopped_hidden = hidden;
                     self.stop_recording();
                     self.send_state();
                 }
@@ -2029,10 +2031,11 @@ fn run(
             }
             // A file selection is a request for this live session only.
             // Do not start recording later after a disconnected mixer returns.
-            if matches!(cmd, EngineCommand::StartRecording { .. })
-                && !shared.engine.borrow().as_ref().is_some_and(|e| e.borrow().built)
-            {
-                return;
+            if let EngineCommand::StartRecording { reply, .. } = &cmd {
+                if !shared.engine.borrow().as_ref().is_some_and(|e| e.borrow().built) {
+                    let _ = reply.send(Err("Mixer is disconnected. Choose a file after reconnecting.".into()));
+                    return;
+                }
             }
             shared.queued.borrow_mut().push(cmd);
             shared.dispatch();

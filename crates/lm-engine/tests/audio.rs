@@ -1434,7 +1434,17 @@ fn recording_uses_only_the_selected_bus_and_finishes_on_profile_switch() {
     rig.route("lm.test.record", &input.node_base(), true);
     rig.settle(300);
     let path = dir.join("bus.wav");
-    e.send(EngineCommand::StartRecording { bus: BusId::A1, path: path.clone(), profile: "Default".into() });
+    let start = |engine: &RunningEngine, profile: &str, path| {
+        let (reply, result) = std::sync::mpsc::channel();
+        engine.send(EngineCommand::StartRecording {
+            bus: BusId::A1, path, profile: profile.into(), reply,
+        });
+        result.recv_timeout(Duration::from_secs(2)).unwrap()
+    };
+    assert!(start(&e, "Stale profile", path.clone()).is_err());
+    assert!(!path.exists());
+    start(&e, "Default", path.clone()).unwrap();
+    assert!(start(&e, "Default", dir.join("duplicate.wav")).is_err());
     e.wait("recording", |s| s.recording == Some(BusId::A1));
     rig.settle(1300);
     assert_eq!(rig.link_count(&bus_a1().tap_node(), "lm.meter.record"), 2);
@@ -1450,7 +1460,22 @@ fn recording_uses_only_the_selected_bus_and_finishes_on_profile_switch() {
     assert_eq!(&bytes[..4], b"RIFF");
     assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize, bytes.len() - 44);
     assert!(bytes.len() > 48000 && bytes[44..].iter().any(|&v| v != 0));
-    e.stop();
+
+    start(&e, "Other", dir.join("hide.wav")).unwrap();
+    e.wait("recording again", |s| s.recording.is_some());
+    rig.settle(500);
+    e.send(EngineCommand::StopRecording { hidden: true });
+    e.wait("hidden stop", |s| s.recording_message.as_deref().is_some_and(|m| m.contains("visible")));
+    assert!(e.state.recording.is_none());
+
+    let path = dir.join("shutdown.wav");
+    start(&e, "Other", path.clone()).unwrap();
+    rig.settle(500);
+    e.send(EngineCommand::Shutdown);
+    e.handle.finished.recv_timeout(Duration::from_secs(10)).unwrap();
+    let bytes = std::fs::read(path).unwrap();
+    assert!(bytes.len() > 44);
+    assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize, bytes.len() - 44);
     clear_config();
 }
 

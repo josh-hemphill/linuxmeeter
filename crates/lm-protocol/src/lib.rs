@@ -532,9 +532,14 @@ pub enum EngineCommand {
     SetStereo { strip: StripId, params: StereoParams },
     /// Only the desktop save dialog can authorize a recording path.
     #[serde(skip)]
-    StartRecording { profile: String, bus: BusId, path: std::path::PathBuf },
+    StartRecording {
+        profile: String,
+        bus: BusId,
+        path: std::path::PathBuf,
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    },
     #[serde(skip)]
-    StopRecording,
+    StopRecording { hidden: bool },
     SetDenoiseParams { strip: StripId, params: DenoiseParams },
     RetryHardware { target: Target },
     SetAppStrip { app: String, strip: Option<StripId> },

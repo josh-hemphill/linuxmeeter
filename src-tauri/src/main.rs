@@ -159,21 +159,29 @@ async fn record_bus(
         .add_filter("Stereo PCM", &["wav"])
         .blocking_save_file()
     else { return Ok(()) };
-    let _guard = RECORD_VISIBILITY.lock().expect("recording visibility");
-    if !WINDOW_METERS.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err("Keep the mixer visible to record".into());
-    }
     let mut path = path.into_path().map_err(|e| e.to_string())?;
     if path.extension().is_none() { path.set_extension("wav"); }
     if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
         return Err("Choose a new .wav file".into());
     }
-    send(&data, EngineCommand::StartRecording { profile, bus, path })
+    let (reply, result) = std::sync::mpsc::channel();
+    {
+        let _guard = RECORD_VISIBILITY.lock().expect("recording visibility");
+        if !WINDOW_METERS.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Keep the mixer visible to record".into());
+        }
+        send(&data, EngineCommand::StartRecording { profile, bus, path, reply })?;
+    }
+    // Report a refused start to the chooser. Never hold the visibility
+    // lock while the engine is working or waiting for PipeWire.
+    tauri::async_runtime::spawn_blocking(move || result.recv())
+        .await.map_err(|e| e.to_string())?
+        .map_err(|_| "Recording engine unavailable".to_string())?
 }
 
 #[tauri::command]
 fn stop_recording(data: tauri::State<AppData>) -> Result<(), String> {
-    send(&data, EngineCommand::StopRecording)
+    send(&data, EngineCommand::StopRecording { hidden: false })
 }
 
 #[tauri::command]
@@ -712,7 +720,7 @@ fn follow_visibility(app: &tauri::AppHandle) -> tauri::Result<()> {
         let _guard = RECORD_VISIBILITY.lock().expect("recording visibility");
         WINDOW_METERS.store(visible, std::sync::atomic::Ordering::Relaxed);
         if !visible {
-            let _ = app.state::<AppData>().cmd_tx.send(EngineCommand::StopRecording);
+            let _ = app.state::<AppData>().cmd_tx.send(EngineCommand::StopRecording { hidden: true });
         }
         drop(_guard);
         apply_meters(&app.state::<AppData>().cmd_tx);
@@ -1462,8 +1470,10 @@ fn main() {
                 // Graceful engine shutdown -> modules unload -> zero lm.* nodes left.
                 let _ = cmd_tx.send(EngineCommand::Shutdown);
                 // Let the writer finalize the WAV header before the process exits.
-                if engine_finished.recv_timeout(Duration::from_secs(5)).is_err() {
-                    tracing::warn!("timed out waiting for engine shutdown");
+                // A slow filesystem can take longer than five seconds to
+                // drain and sync. Normal exit must not detach the writer.
+                if engine_finished.recv().is_err() {
+                    tracing::warn!("engine exited without a shutdown acknowledgement");
                 }
             }
         });

@@ -57,7 +57,7 @@
         <option value={b.id} disabled={!b.online}>{b.id} · {b.label}</option>
       {/each}
     </select>
-    <p>Records the final mix as stereo 48 kHz PCM16. Choose a new file. Hiding the mixer or changing profiles ends the recording.</p>
+    <p>Records the final mix as stereo 48 kHz PCM16. Choose a new file. Keep the mixer visible. Hiding it or switching profiles ends recording. On Wayland, switching workspaces or a sustained display stall can also stop it.</p>
     {#if error || mixer.recordingMessage}
       <p role="status">{error || mixer.recordingMessage}</p>
     {/if}

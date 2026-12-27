@@ -34,7 +34,7 @@ Older profiles default to identity stereo, disabled suppression and empty app ru
 
 **REC** opens the local bus selector. Choose one bus and a new WAV path. The recording takes the final stereo signal after the bus limiter. The output is 48 kHz signed 16-bit PCM. The worker creates a private file with exclusive creation and never overwrites an existing path. A full buffer, a format change, an I/O failure, a five-second gap in frames or the RIFF size limit ends the capture. There is no default-device fallback.
 
-Use **STOP** to finish. Hiding or minimizing the window, switching profiles, losing the server or removing the bus ends recording. Captures never resume automatically. A failed recording can leave a partial file. A crash or forced exit may leave an incomplete header.
+Use **STOP** to finish. Hiding or minimizing the window, switching profiles, losing the server or removing the bus ends recording. On Wayland the compositor can also stop drawing the mixer when you change workspaces or cover the window. Two consecutive missed one-second frame checks stop capture and the mixer reports why. Captures never resume automatically. Normal exit waits for the file to finish syncing, which can delay exit on slow storage. A failed recording can leave a partial file. A crash or forced exit may leave an incomplete header.
 
 ## Verification and prior art
 

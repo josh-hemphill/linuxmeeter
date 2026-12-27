@@ -140,6 +140,7 @@ fn drain_wav(file: &mut (impl Write + Seek), queue: &Queue, limit: u32) -> io::R
 
 pub(crate) struct Recording {
     pub source: String,
+    pub stopped_hidden: bool,
     pub tap: Option<MeterTap>,
     queue: Arc<Queue>,
     worker: Option<JoinHandle<io::Result<()>>>,
@@ -156,6 +157,7 @@ impl Recording {
             .spawn(move || write_wav(path, output))?;
         Ok(Self {
             source,
+            stopped_hidden: false,
             tap: Some(tap),
             queue,
             worker: Some(worker),

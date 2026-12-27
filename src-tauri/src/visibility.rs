@@ -3,8 +3,9 @@
 //! Closing to the tray unmaps the window. Minimizing does not: on X11 GTK reports
 //! it as ICONIFIED, but Wayland never tells a GTK 3 program that it is minimized.
 //! What a Wayland compositor does do is stop asking for frames, and GTK's frame
-//! clock then stands still. So ask the clock for a frame once a second, and when
-//! none has come by the next time, nobody sees the window. The request stays
+//! clock then stands still. Ask the clock for a frame once a second. Allow
+//! one late frame before treating the mixer as hidden, since hiding also
+//! ends a recording. The request stays
 //! pending, so nothing runs until the compositor shows the window again, and
 //! that same frame is the wake-up.
 
@@ -24,12 +25,12 @@ struct Seen {
     /// A frame was requested and has not come yet.
     waiting: bool,
     /// The compositor lets us wait: minimized, or on another desktop.
-    stalled: bool,
+    missed: u8,
 }
 
 impl Seen {
     fn visible(&self) -> bool {
-        self.mapped && !self.iconified && !self.stalled
+        self.mapped && !self.iconified && self.missed < 2
     }
 
     /// Once per `PROBE`. Returns whether to request a frame.
@@ -38,7 +39,7 @@ impl Seen {
             return false;
         }
         if self.waiting {
-            self.stalled = true;
+            self.missed = self.missed.saturating_add(1);
             return false;
         }
         self.waiting = true;
@@ -47,7 +48,7 @@ impl Seen {
 
     fn frame(&mut self) {
         self.waiting = false;
-        self.stalled = false;
+        self.missed = 0;
     }
 }
 
@@ -84,7 +85,7 @@ pub fn watch(window: &gtk::ApplicationWindow, on_change: impl FnMut(bool) + 'sta
     window.connect_map(move |_| {
         w.update(|s| {
             s.mapped = true;
-            s.stalled = false;
+            s.missed = 0;
         })
     });
     let w = watch.clone();
@@ -144,10 +145,21 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_frame_means_hidden_until_it_comes() {
+    fn a_single_delayed_frame_does_not_end_a_recording() {
+        let mut s = shown();
+        assert!(s.probe());
+        assert!(!s.probe());
+        assert!(s.visible());
+        s.frame();
+        assert!(s.visible());
+    }
+
+    #[test]
+    fn a_sustained_stall_means_hidden_until_a_frame_comes() {
         let mut s = shown();
         assert!(s.probe());
         // No further requests pile up while waiting.
+        assert!(!s.probe());
         assert!(!s.probe());
         assert!(!s.visible());
         assert!(!s.probe());
