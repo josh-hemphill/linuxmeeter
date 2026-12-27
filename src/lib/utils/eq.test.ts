@@ -99,3 +99,22 @@ describe("EQ response curve", () => {
     }
   });
 });
+
+it("notch rejects the centre and band pass rejects distant frequencies", () => {
+  // Point 100 of a 301-point log sweep is exactly 200 Hz.
+  const response = (kind: EqBand["kind"]) => responseCurve([band({ kind, freqHz: 200, gainDb: 9 })], 301);
+  const reject = response("notch");
+  const pass = response("band_pass");
+  expect(reject[100]!.db).toBeLessThan(-50);
+  expect(reject[0]!.db).toBeGreaterThan(-1);
+  expect(pass[100]!.db).toBeCloseTo(-0.53, 1);
+  expect(pass[0]!.db).toBeCloseTo(-8.61, 1);
+  expect(pass[200]!.db).toBeCloseTo(-8.61, 1);
+});
+
+it("cascades cut slope stages and ignores a leftover slope on a peak", () => {
+  const db = (kind: EqBand["kind"], slope?: number) =>
+    responseCurve([band({ kind, slope, gainDb: 6 })], 101)[10]!.db;
+  expect(db("low_cut", 3)).toBeCloseTo(4 * db("low_cut"));
+  expect(db("peak", 2)).toEqual(db("peak"));
+});

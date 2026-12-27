@@ -366,6 +366,7 @@ mod tests {
         let mut s = strip(1, StripKind::Virtual);
         s.eq.color.clear();
         s.eq.bands[1] = EqBand {
+            slope: 0,
             kind: EqBandKind::Peak,
             freq_hz: 900.0,
             gain_db: -4.5,

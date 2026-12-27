@@ -67,7 +67,15 @@ pub fn eq_pairs(eq: &lm_protocol::EqParams) -> Vec<(String, f32)> {
         };
         pairs.push((format!("eq:ft_{i}"), band.kind.lsp_filter_type()));
         pairs.push((format!("eq:f_{i}"), band.freq_hz.clamp(10.0, 24000.0)));
-        pairs.push((format!("eq:g_{i}"), db_to_linear(band.gain_db)));
+        use lm_protocol::EqBandKind::*;
+        let gain = match band.kind {
+            Peak | LowShelf | HighShelf => db_to_linear(band.gain_db),
+            LowCut | HighCut | Notch | BandPass => 1.0,
+        };
+        pairs.push((format!("eq:g_{i}"), gain));
+        let slope = if matches!(band.kind, LowCut | HighCut) { band.slope.min(3) } else { 0 };
+        pairs.push((format!("eq:s_{i}"), f32::from(slope)));
+        pairs.push((format!("eq:w_{i}"), 4.0));
         pairs.push((format!("eq:q_{i}"), band.q.clamp(0.0, 100.0)));
     }
     pairs

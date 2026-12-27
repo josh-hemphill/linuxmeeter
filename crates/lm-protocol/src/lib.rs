@@ -106,6 +106,8 @@ pub enum EqBandKind {
     LowCut,
     /// Low-pass: removes everything above the frequency (hiss).
     HighCut,
+    Notch,
+    BandPass,
 }
 
 impl EqBandKind {
@@ -117,6 +119,8 @@ impl EqBandKind {
             EqBandKind::HighShelf => 3.0, // Hi-shelf
             EqBandKind::HighCut => 4.0,   // Lo-pass
             EqBandKind::LowShelf => 5.0,  // Lo-shelf
+            EqBandKind::Notch => 6.0,
+            EqBandKind::BandPass => 9.0,
         }
     }
 }
@@ -130,6 +134,9 @@ pub const EQ_SLOTS: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EqBand {
+    /// LSP slope selector for cuts, 0..3 represents one to four stages.
+    #[serde(default)]
+    pub slope: u8,
     pub kind: EqBandKind,
     pub freq_hz: f32,
     pub gain_db: f32,
@@ -154,24 +161,28 @@ impl EqParams {
     pub fn color_defaults() -> [EqBand; 4] {
         [
             EqBand {
+                slope: 0,
                 kind: EqBandKind::LowShelf,
                 freq_hz: 300.0,
                 gain_db: 0.0,
                 q: 0.7,
             },
             EqBand {
+                slope: 0,
                 kind: EqBandKind::Peak,
                 freq_hz: 400.0,
                 gain_db: 0.0,
                 q: 0.8,
             },
             EqBand {
+                slope: 0,
                 kind: EqBandKind::Peak,
                 freq_hz: 3000.0,
                 gain_db: 0.0,
                 q: 0.8,
             },
             EqBand {
+                slope: 0,
                 kind: EqBandKind::HighShelf,
                 freq_hz: 3500.0,
                 gain_db: 0.0,
@@ -185,24 +196,28 @@ impl EqParams {
     pub fn panel_defaults() -> Vec<EqBand> {
         vec![
             EqBand {
+                slope: 0,
                 kind: EqBandKind::LowShelf,
                 freq_hz: 100.0,
                 gain_db: 0.0,
                 q: 0.7,
             },
             EqBand {
+                slope: 0,
                 kind: EqBandKind::Peak,
                 freq_hz: 400.0,
                 gain_db: 0.0,
                 q: 1.0,
             },
             EqBand {
+                slope: 0,
                 kind: EqBandKind::Peak,
                 freq_hz: 2500.0,
                 gain_db: 0.0,
                 q: 1.0,
             },
             EqBand {
+                slope: 0,
                 kind: EqBandKind::HighShelf,
                 freq_hz: 8000.0,
                 gain_db: 0.0,
@@ -1069,6 +1084,7 @@ mod tests {
     fn eq_slots_put_color_bands_last_and_switch_the_rest_off() {
         let mut eq = EqParams::default();
         eq.bands.push(EqBand {
+            slope: 0,
             kind: EqBandKind::LowCut,
             freq_hz: 80.0,
             gain_db: 0.0,

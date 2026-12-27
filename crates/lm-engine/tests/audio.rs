@@ -699,9 +699,9 @@ fn eq_bands_in_every_slot_range_shape_the_signal() {
     let (rig, strip_meter, _bus_meter, s, _b) = full_chain(0.125); // -18 dBFS, 1 kHz
     let flat = rig.measure(&strip_meter, 400)[0];
 
-    let flat_band = EqBand { kind: EqBandKind::Peak, freq_hz: 5000.0, gain_db: 0.0, q: 1.0 };
+    let flat_band = EqBand { slope: 0, kind: EqBandKind::Peak, freq_hz: 5000.0, gain_db: 0.0, q: 1.0 };
     let mut eq = EqParams { enabled: true, bands: vec![flat_band; MAX_EQ_BANDS], color: EqParams::color_defaults().to_vec() };
-    eq.bands[MAX_EQ_BANDS - 1] = EqBand { kind: EqBandKind::Peak, freq_hz: 1000.0, gain_db: 12.0, q: 1.0 };
+    eq.bands[MAX_EQ_BANDS - 1] = EqBand { slope: 0, kind: EqBandKind::Peak, freq_hz: 1000.0, gain_db: 12.0, q: 1.0 };
     let pairs = params::eq_pairs(&eq);
     let borrowed: Vec<(&str, f32)> = pairs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     rig.set_props(&s.control_node(), &params::filter_params(&borrowed));
@@ -711,7 +711,7 @@ fn eq_bands_in_every_slot_range_shape_the_signal() {
 
     // Same boost moved to a color slot (last plugin band), panel slot off.
     eq.bands.pop();
-    eq.color[3] = EqBand { kind: EqBandKind::Peak, freq_hz: 1000.0, gain_db: 12.0, q: 1.0 };
+    eq.color[3] = EqBand { slope: 0, kind: EqBandKind::Peak, freq_hz: 1000.0, gain_db: 12.0, q: 1.0 };
     let pairs = params::eq_pairs(&eq);
     let borrowed: Vec<(&str, f32)> = pairs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     rig.set_props(&s.control_node(), &params::filter_params(&borrowed));
@@ -721,13 +721,29 @@ fn eq_bands_in_every_slot_range_shape_the_signal() {
 
     // A low cut at 8 kHz takes a 1 kHz tone far down.
     eq.color = EqParams::color_defaults().to_vec();
-    eq.bands = vec![EqBand { kind: EqBandKind::LowCut, freq_hz: 8000.0, gain_db: 0.0, q: 0.7 }];
+    eq.bands = vec![EqBand { slope: 0, kind: EqBandKind::LowCut, freq_hz: 8000.0, gain_db: 0.0, q: 0.7 }];
     let pairs = params::eq_pairs(&eq);
     let borrowed: Vec<(&str, f32)> = pairs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     rig.set_props(&s.control_node(), &params::filter_params(&borrowed));
     rig.settle(400);
     let cut = rig.measure(&strip_meter, 400)[0];
     assert!(flat - cut > 20.0, "low cut barely changed the level: {flat:.1} -> {cut:.1} dBFS");
+
+    for (kind, freq_hz, expected) in [
+        (EqBandKind::Notch, 1000., 20.0..100.0),
+        (EqBandKind::BandPass, 1000., -1.5..1.5),
+        // Four octaves wide, with the upper edge at 400 Hz.
+        (EqBandKind::BandPass, 100., 6.5..10.5),
+    ] {
+        eq.bands = vec![EqBand { slope: 0, kind, freq_hz, gain_db: 6.0, q: 1.0 }];
+        let pairs = params::eq_pairs(&eq);
+        let values: Vec<_> = pairs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        rig.set_props(&s.control_node(), &params::filter_params(&values));
+        rig.settle(400);
+        let level = rig.measure(&strip_meter, 400)[0];
+        let delta = flat - level;
+        assert!(expected.contains(&delta), "{kind:?} at {freq_hz}: {delta:.2} dB loss");
+    }
 }
 
 /// An A bus's output EQ shapes what reaches the speakers — and only there:
@@ -744,7 +760,7 @@ fn a_bus_eq_changes_the_bus_but_not_the_strip() {
     let mut bus = b.clone();
     bus.eq = EqParams {
         enabled: true,
-        bands: vec![EqBand { kind: EqBandKind::Peak, freq_hz: 1000.0, gain_db: 6.0, q: 1.0 }],
+        bands: vec![EqBand { slope: 0, kind: EqBandKind::Peak, freq_hz: 1000.0, gain_db: 6.0, q: 1.0 }],
         color: EqParams::color_defaults().to_vec(),
     };
     let pairs = params::eq_pairs(&bus.eq);

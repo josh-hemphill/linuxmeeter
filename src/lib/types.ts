@@ -36,11 +36,12 @@ export interface LimiterParams {
   releaseMs: number;
 }
 
-export type EqBandKind = "low_shelf" | "peak" | "high_shelf" | "low_cut" | "high_cut";
+export type EqBandKind = "low_shelf" | "peak" | "high_shelf" | "low_cut" | "high_cut" | "notch" | "band_pass";
 /** Panel bands the 16-band plugin leaves room for (lm_protocol::MAX_EQ_BANDS). */
 export const MAX_EQ_BANDS = 12;
 
 export interface EqBand {
+  slope?: number;
   kind: EqBandKind;
   freqHz: number;
   gainDb: number;

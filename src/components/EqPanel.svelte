@@ -32,8 +32,10 @@
     peak: "PEAK",
     high_shelf: "HIGH",
     high_cut: "HI CUT",
+    notch: "NOTCH",
+    band_pass: "BAND PASS",
   };
-  const KINDS: EqBandKind[] = ["low_cut", "low_shelf", "peak", "high_shelf", "high_cut"];
+  const KINDS: EqBandKind[] = ["low_cut", "low_shelf", "peak", "high_shelf", "high_cut", "notch", "band_pass"];
   let full = $derived(cur.bands.length >= MAX_EQ_BANDS);
 
   function bandY(b: EqBand): number {
@@ -220,7 +222,7 @@
     const [mx, my] = canvasPos(e);
     const hit = bandAt(mx, my) ?? selected;
     const b = cur.bands[hit];
-    if (!b) return;
+    if (!b || b.kind === "band_pass") return;
     const dir = e.deltaY < 0 ? 1 : -1;
     const q = Math.max(0.1, Math.min(10, b.q * (dir > 0 ? 1.15 : 1 / 1.15)));
     selected = hit;
@@ -345,7 +347,10 @@
           </div>
           <span class="vals">
             {fmtFreq(b.freqHz)}Hz{#if hasGain(b.kind)}&nbsp;{b.gainDb > 0 ? "+" : ""}{b.gainDb.toFixed(1)}dB{/if}
-            Q{b.q.toFixed(1)}
+            {#if b.kind === "band_pass"}4 octaves{:else}Q{b.q.toFixed(1)}{/if}
+            {#if b.kind === "low_cut" || b.kind === "high_cut"}
+              <button title="Cycle cut slope" onclick={() => setBand(i, { slope: ((b.slope ?? 0) + 1) % 4 })}>×{(b.slope ?? 0) + 1}</button>
+            {/if}
           </span>
         </div>
       {/each}

@@ -16,7 +16,7 @@ interface Biquad {
   a2: number;
 }
 
-function coeffs(band: EqBand): Biquad {
+function coeffs(band: EqBand): Biquad | null {
   const A = Math.pow(10, band.gainDb / 40);
   const w0 = (2 * Math.PI * Math.min(band.freqHz, FS / 2 - 1)) / FS;
   const cos = Math.cos(w0);
@@ -53,6 +53,11 @@ function coeffs(band: EqBand): Biquad {
         a1: 2 * (A - 1 - (A + 1) * cos),
         a2: A + 1 - (A - 1) * cos - 2 * sqA * alpha,
       };
+    case "notch":
+      return { b0: 1, b1: -2 * cos, b2: 1, a0: 1 + alpha, a1: -2 * cos, a2: 1 - alpha };
+    case "band_pass":
+      // LSP uses a width in octaves instead of a biquad Q. See below.
+      return null;
     case "low_cut": // high-pass; gain does not apply
       return { b0: (1 + cos) / 2, b1: -(1 + cos), b2: (1 + cos) / 2, a0: 1 + alpha, a1: -2 * cos, a2: 1 - alpha };
     case "high_cut": // low-pass
@@ -62,7 +67,7 @@ function coeffs(band: EqBand): Biquad {
 
 /** Cut filters have no gain; their handle sits on the 0 dB line. */
 export function hasGain(kind: EqBand["kind"]): boolean {
-  return kind !== "low_cut" && kind !== "high_cut";
+  return kind === "peak" || kind === "low_shelf" || kind === "high_shelf";
 }
 
 /** |H(e^jw)| in dB for one biquad at frequency f. */
@@ -93,12 +98,23 @@ export function xToFreq(x: number, width: number): number {
 
 /** Summed response of all bands (gain 0 bands contribute ~nothing). */
 export function responseCurve(bands: EqBand[], points: number): Array<{ f: number; db: number }> {
-  const cs = bands.map(coeffs);
+  const responses = bands.map((band) => {
+    const c = coeffs(band);
+    if (!c) {
+      // Two first-order edges, two octaves either side of the centre.
+      const lo = band.freqHz / 4;
+      const hi = band.freqHz * 4;
+      return (f: number) => -10 * Math.log10((1 + (lo / f) ** 2) * (1 + (f / hi) ** 2));
+    }
+    const cut = band.kind === "low_cut" || band.kind === "high_cut";
+    const stages = cut ? 1 + Math.max(0, Math.min(3, band.slope ?? 0)) : 1;
+    return (f: number) => magDb(c, f) * stages;
+  });
   const out: Array<{ f: number; db: number }> = [];
   for (let i = 0; i < points; i++) {
     const f = EQ_FMIN * Math.pow(EQ_FMAX / EQ_FMIN, i / (points - 1));
     let db = 0;
-    for (const c of cs) db += magDb(c, f);
+    for (const response of responses) db += response(f);
     out.push({ f, db });
   }
   return out;
