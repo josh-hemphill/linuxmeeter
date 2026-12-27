@@ -18,6 +18,8 @@ The path is the selected pair → optional suppression → gate → compressor �
 
 ## Applications and local inspection
 
+A fresh mixer sends System, Music and Chat to A1 only. Assign A1 to the intended device or change the strip’s sends before use. Existing profiles keep their saved routes, including any Chat send to a virtual microphone.
+
 **APPS** groups playback streams by application name, falling back to the node name. The menu remembers one preferred virtual strip per name and profile. Names are not unique identities. A selection applies to every matching stream. Linked destinations are shown separately. **Forget** removes the rule and asks the session manager to release the current target. A release for a closed app is pending only for this mixer session. The profile and export include saved rules. The phone remote omits the Apps list.
 
 The session manager controls actual stream moves. When a new stream appears, the mixer requests its saved strip immediately if the sink is available. A delayed check lets the mixer reapply that choice after session-manager restore. The mixer also rechecks on new sinks, profile changes and reconnects. A manual move can last until the stream reopens. An assignment cannot prevent the session manager briefly playing a stream elsewhere on startup. For sensitive sources keep the default strip off outgoing microphone buses. Avoid running a second helper that assigns the same apps.

@@ -440,7 +440,7 @@ impl Engine {
         for (label, on) in [
             ("System", vec![BusId::A1]),
             ("Music", vec![BusId::A1]),
-            ("Chat", vec![BusId::A1, BusId::B1]),
+            ("Chat", vec![BusId::A1]),
         ] {
             strips.push(StripState {
                 id: next_id,

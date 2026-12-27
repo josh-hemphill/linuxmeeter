@@ -1071,6 +1071,22 @@ fn the_first_start_plays_to_the_default_output() {
     let e = RunningEngine::start();
     // The harness's daemon names it in the "default" metadata.
     assert_eq!(e.state.buses[0].target_hw_key.as_deref(), Some(SINK));
+    // No default playback source, including Chat, should feed a virtual mic.
+    let chat = e.state.strips.iter().find(|s| s.label == "Chat").unwrap();
+    assert_eq!(chat.routes.get(&lm_protocol::BusId::A1), Some(&true));
+    for s in e.state.strips.iter().filter(|s| s.kind == StripKind::Virtual) {
+        assert!(s.routes.iter().all(|(bus, on)| bus.is_hardware() || !*on));
+    }
+    // A deliberate send survives saving and reloading.
+    let id = chat.id;
+    e.send(lm_protocol::EngineCommand::SetRoute {
+        strip: id,
+        bus: lm_protocol::BusId::B1,
+        on: true,
+    });
+    e.stop();
+    let e = RunningEngine::start();
+    assert!(e.state.strips.iter().find(|s| s.id == id).unwrap().routes[&lm_protocol::BusId::B1]);
     e.stop();
 }
 
