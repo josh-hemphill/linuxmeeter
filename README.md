@@ -44,7 +44,7 @@ from source (below).
 
 ## Voice and routing development branch
 
-See [Voice, routing and recording](docs/voice-and-routing.md) for optional RNNoise setup, app assignments, stereo controls, bus EQ, local WAV capture and profile compatibility. Back up existing profiles before trying the branch.
+See [Voice, routing and recording](docs/voice-and-routing.md) for optional RNNoise setup, app assignments, the Studio controls, EQ import, WAV recording and playback, VBAN and profile compatibility. Back up existing profiles before trying the branch.
 
 ## Features
 
@@ -54,7 +54,7 @@ See [Voice, routing and recording](docs/voice-and-routing.md) for optional RNNoi
   virtual strips appear as output devices apps can play into
   (System / Music / Chat out of the box)
 - **Add and remove strips and buses** — "+" beside Hardware / Virtual /
-  Buses, × in a strip's header (click twice). Up to 16 strips; buses A1–A4
+  Buses, × in a strip's header (click twice). Up to 16 strips; buses A1–A5
   play to hardware outputs, B1–B3 are **virtual microphones** (post-limiter)
   for Discord, OBS and others
 - **Rename anything** — double-click a strip or bus name. The new name is
