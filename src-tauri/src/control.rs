@@ -543,7 +543,7 @@ mod tests {
         let line = displayed.strip_prefix("ok: ").unwrap();
         assert_eq!(line.lines().count(), 1);
         assert_eq!(display_reply(&args(&["list"]), r"ok: a\nb".into()), "ok: a\nb");
-        let json: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let json: serde_json::Value = serde_json::from_str(line).unwrap();
         assert_eq!(json["version"], 1);
         assert_eq!(json["profile"], s.profile_name);
         assert_eq!(json["strips"][0]["label"], s.strips[0].label);
