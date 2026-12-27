@@ -12,4 +12,5 @@ pub mod links;
 pub mod meter;
 pub mod params;
 pub mod persist;
+mod recording;
 pub mod registry;

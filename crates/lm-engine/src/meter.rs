@@ -170,13 +170,27 @@ impl MeterTap {
         key: &str,
         spectrum: Arc<AtomicBool>,
     ) -> Result<Self, pipewire::Error> {
+        Self::open(core, key, spectrum, None)
+    }
+
+    pub(crate) fn recorder(core: CoreRc, queue: Arc<crate::recording::Queue>) -> Result<Self, pipewire::Error> {
+        Self::open(core, "record", Arc::default(), Some(queue))
+    }
+
+    fn open(
+        core: CoreRc,
+        key: &str,
+        spectrum: Arc<AtomicBool>,
+        recording: Option<Arc<crate::recording::Queue>>,
+    ) -> Result<Self, pipewire::Error> {
+        let record = recording.is_some();
         let node_name = format!("lm.meter.{key}");
         let props = properties! {
             *pipewire::keys::MEDIA_TYPE => "Audio",
             *pipewire::keys::MEDIA_CATEGORY => "Capture",
             *pipewire::keys::NODE_NAME => node_name.as_str(),
             *pipewire::keys::NODE_AUTOCONNECT => "false",
-            *pipewire::keys::NODE_PASSIVE => "true",
+            *pipewire::keys::NODE_PASSIVE => if record { "false" } else { "true" },
             "node.virtual" => "true",
         };
         let stream = StreamRc::new(core, &node_name, props)?;
@@ -206,8 +220,14 @@ impl MeterTap {
                     let datas = buffer.datas_mut();
                     let Some(data) = datas.first_mut() else { continue };
                     let n_bytes = data.chunk().size() as usize;
+                    let offset = data.chunk().offset() as usize;
                     let Some(samples) = data.data() else { continue };
+                    let Some(samples) = samples.get(offset..) else { continue };
                     let floats: &[f32] = bytemuck_cast(&samples[..n_bytes.min(samples.len())]);
+                    if let Some(queue) = &recording {
+                        queue.push(floats, n_ch, st.rate);
+                        continue;
+                    }
                     for ch in 0..n_ch.min(2) {
                         let mut peak = 0f32;
                         let mut sum_sq = 0f64;
@@ -244,6 +264,7 @@ impl MeterTap {
         let mut audio_info = libspa::param::audio::AudioInfoRaw::new();
         audio_info.set_format(libspa::param::audio::AudioFormat::F32LE);
         audio_info.set_channels(2);
+        if record { audio_info.set_rate(48_000); }
         let mut position = [0u32; libspa::sys::SPA_AUDIO_MAX_CHANNELS as usize];
         position[0] = libspa::sys::SPA_AUDIO_CHANNEL_FL;
         position[1] = libspa::sys::SPA_AUDIO_CHANNEL_FR;

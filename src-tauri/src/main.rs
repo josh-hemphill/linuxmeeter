@@ -141,6 +141,41 @@ fn get_shortcuts(data: tauri::State<AppData>) -> ShortcutInfo {
 
 /// Save everything (all profiles + app settings) to a file the user picks.
 /// Returns the path, or None if the dialog was cancelled.
+// Serialize the visibility check and send with hiding the window. Even if
+// the chooser returns at the same instant, Stop must follow a valid Start.
+static RECORD_VISIBILITY: Mutex<()> = Mutex::new(());
+
+#[tauri::command]
+async fn record_bus(
+    app: tauri::AppHandle,
+    data: tauri::State<'_, AppData>,
+    profile: String,
+    bus: BusId,
+) -> Result<(), String> {
+    use tauri_plugin_dialog::DialogExt;
+    let Some(path) = app.dialog().file()
+        .set_title(format!("Record {bus:?} to a new WAV file"))
+        .set_file_name(format!("linuxmeeter-{bus:?}.wav"))
+        .add_filter("Stereo PCM", &["wav"])
+        .blocking_save_file()
+    else { return Ok(()) };
+    let _guard = RECORD_VISIBILITY.lock().expect("recording visibility");
+    if !WINDOW_METERS.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("Keep the mixer visible to record".into());
+    }
+    let mut path = path.into_path().map_err(|e| e.to_string())?;
+    if path.extension().is_none() { path.set_extension("wav"); }
+    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
+        return Err("Choose a new .wav file".into());
+    }
+    send(&data, EngineCommand::StartRecording { profile, bus, path })
+}
+
+#[tauri::command]
+fn stop_recording(data: tauri::State<AppData>) -> Result<(), String> {
+    send(&data, EngineCommand::StopRecording)
+}
+
 #[tauri::command]
 async fn export_settings(
     app: tauri::AppHandle,
@@ -667,7 +702,12 @@ fn follow_visibility(app: &tauri::AppHandle) -> tauri::Result<()> {
     let Some(w) = app.get_webview_window("main") else { return Ok(()) };
     let app = app.clone();
     visibility::watch(&w.gtk_window()?, move |visible| {
+        let _guard = RECORD_VISIBILITY.lock().expect("recording visibility");
         WINDOW_METERS.store(visible, std::sync::atomic::Ordering::Relaxed);
+        if !visible {
+            let _ = app.state::<AppData>().cmd_tx.send(EngineCommand::StopRecording);
+        }
+        drop(_guard);
         apply_meters(&app.state::<AppData>().cmd_tx);
         let _ = app.emit("window_visible", visible);
     });
@@ -1083,6 +1123,7 @@ fn main() {
         .init();
 
     let engine = lm_engine::engine::spawn();
+    let engine_finished = engine.finished;
     let cmd_tx = engine.cmd_tx.clone();
     apply_theme(&cmd_tx, &settings::get().theme);
     let state: Arc<RwLock<Option<AppState>>> = Arc::new(RwLock::new(None));
@@ -1173,6 +1214,8 @@ fn main() {
             new_remote_key,
             get_remote,
             install_update,
+            record_bus,
+            stop_recording,
             export_settings,
             import_settings,
         ])
@@ -1410,7 +1453,10 @@ fn main() {
                 }
                 // Graceful engine shutdown -> modules unload -> zero lm.* nodes left.
                 let _ = cmd_tx.send(EngineCommand::Shutdown);
-                std::thread::sleep(Duration::from_millis(200));
+                // Let the writer finalize the WAV header before the process exits.
+                if engine_finished.recv_timeout(Duration::from_secs(5)).is_err() {
+                    tracing::warn!("timed out waiting for engine shutdown");
+                }
             }
         });
 }

@@ -9,6 +9,8 @@
   import { themeOf } from "../lib/themes";
   import ProfileMenu from "./ProfileMenu.svelte";
 
+  import Recorder from "./Recorder.svelte";
+
   let autostart = $state(false);
   onMount(async () => {
     autostart = await ipc.getAutostart();
@@ -53,6 +55,7 @@
       AUTOSTART
     </button>
   </div>
+  <Recorder />
   <button class="toggle" title="Remember playback destinations" onclick={() => (ui.appsOpen = true)}>APPS</button>
   <button class="iconbtn" title="Settings and global shortcuts" onclick={() => (ui.settingsOpen = true)}>
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none">

@@ -9,6 +9,9 @@ import { ipc, type Target } from "../ipc";
 import { ingestFrame, setWindowVisible } from "./meters";
 
 class MixerStore {
+  recording = $state<BusId>();
+  #lastRecordingMessage: string | undefined;
+  recordingMessage = $state<string>();
   blockedMics = $state<Record<number, string>>({});
   apps = $state<AppRoute[]>([]);
   strips = $state<StripState[]>([]);
@@ -79,6 +82,11 @@ class MixerStore {
     this.devices = s.devices;
     this.profileName = s.profileName;
     this.apps = s.apps ?? [];
+    this.recording = s.recording;
+    if (s.recordingMessage !== this.#lastRecordingMessage) {
+      this.recordingMessage = s.recordingMessage;
+      this.#lastRecordingMessage = s.recordingMessage;
+    }
     this.blockedMics = s.blockedMics ?? {};
     this.profiles = s.profiles ?? [s.profileName];
     this.takeDefaultOutput = s.takeDefaultOutput;

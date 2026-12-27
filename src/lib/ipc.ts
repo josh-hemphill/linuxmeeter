@@ -65,6 +65,8 @@ export interface Ipc {
   setSolo(stripId: number, solo: boolean): Promise<void>;
   setRoute(stripId: number, bus: BusId, on: boolean): Promise<void>;
   setGateParams(stripId: number, params: GateParams): Promise<void>;
+  recordBus(profile: string, bus: BusId): Promise<void>;
+  stopRecording(): Promise<void>;
   retryHardware(target: Target): Promise<void>;
   setDenoiseParams(stripId: number, params: DenoiseParams): Promise<void>;
   setCompParams(stripId: number, params: CompParams): Promise<void>;
@@ -170,6 +172,8 @@ function tauriIpc(): Ipc {
     setSolo: (stripId, solo) => invoke("set_solo", { stripId, solo }),
     setRoute: (stripId, bus, on) => invoke("set_route", { stripId, bus, on }),
     setGateParams: (stripId, params) => invoke("set_gate_params", { stripId, params }),
+    recordBus: (profile, bus) => invoke("record_bus", { profile, bus }),
+    stopRecording: () => invoke("stop_recording"),
     retryHardware: (target) => invoke("retry_hardware", { target }),
     setDenoiseParams: (stripId, params) => invoke("set_denoise_params", { stripId, params }),
     setCompParams: (stripId, params) => invoke("set_comp_params", { stripId, params }),

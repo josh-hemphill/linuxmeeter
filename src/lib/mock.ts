@@ -237,6 +237,15 @@ export const mockIpc: Ipc = {
     if (s) s.gate = { ...params };
     return Promise.resolve();
   },
+  recordBus: async (_profile, bus) => {
+    state.recording = bus;
+    emitState();
+  },
+  stopRecording: async () => {
+    delete state.recording;
+    state.recordingMessage = "Preview ended. No file was created.";
+    emitState();
+  },
   retryHardware: () => Promise.resolve(),
   setDenoiseParams: (stripId, params) => {
     const s = findStrip(stripId);

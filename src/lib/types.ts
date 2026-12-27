@@ -115,6 +115,8 @@ export interface AppRoute {
 }
 
 export interface AppState {
+  recording?: BusId;
+  recordingMessage?: string;
   apps?: AppRoute[];
   blockedMics?: Record<number, string>;
   strips: StripState[];

@@ -34,12 +34,14 @@ use crate::registry::{parse, GraphModel, LinkInfo, NodeInfo, PortDirection};
 pub const MAX_STRIPS: usize = 16;
 
 pub struct EngineHandle {
+    pub finished: mpsc::Receiver<()>,
     pub cmd_tx: pipewire::channel::Sender<EngineCommand>,
     pub evt_rx: mpsc::Receiver<EngineEvent>,
 }
 
 pub fn spawn() -> EngineHandle {
     let (cmd_tx, cmd_rx) = pipewire::channel::channel::<EngineCommand>();
+    let (done, finished) = mpsc::channel();
     let (evt_tx, evt_rx) = mpsc::channel::<EngineEvent>();
     std::thread::Builder::new()
         .name("lm-engine".into())
@@ -47,9 +49,10 @@ pub fn spawn() -> EngineHandle {
             if let Err(e) = run(cmd_rx, evt_tx) {
                 tracing::error!("engine thread died: {e}");
             }
+            let _ = done.send(());
         })
         .expect("spawn engine thread");
-    EngineHandle { cmd_tx, evt_rx }
+    EngineHandle { cmd_tx, evt_rx, finished }
 }
 
 /// What tells a program's stream from others across a reconnect, when all ids
@@ -77,6 +80,7 @@ fn stream_key(n: &NodeInfo) -> Option<StreamKey> {
 const RESTORE_WINDOW: Duration = Duration::from_secs(60);
 
 struct Engine {
+    recording: Option<crate::recording::Recording>,
     context: ContextRc,
     core: CoreRc,
     evt_tx: mpsc::Sender<EngineEvent>,
@@ -564,6 +568,7 @@ impl Engine {
     }
 
     fn reload_bus(&mut self, id: BusId) {
+        if self.app.recording == Some(id) { self.stop_recording(); }
         let Some(b) = self.app.buses.iter().find(|b| b.id == id).cloned() else {
             return;
         };
@@ -730,6 +735,7 @@ impl Engine {
     /// differ are reloaded), so audio keeps flowing. Otherwise the mixer is
     /// rebuilt.
     fn apply_profile(&mut self, name: String, mut p: crate::persist::Profile) {
+        self.stop_recording();
         self.install_rules(p.apps, &p.strips);
         let same_layout = p.strips.len() == self.app.strips.len()
             && p.buses.len() == self.app.buses.len()
@@ -820,6 +826,7 @@ impl Engine {
         if !self.built || name == self.app.profile_name {
             return;
         }
+        self.stop_recording();
         self.save_now();
         match crate::persist::load_profile(&name) {
             Some(mut p) => {
@@ -1054,6 +1061,7 @@ impl Engine {
     }
 
     fn remove_bus(&mut self, id: BusId) {
+        if self.app.recording == Some(id) { self.stop_recording(); }
         let Some(at) = self.app.buses.iter().position(|b| b.id == id) else {
             return;
         };
@@ -1431,8 +1439,58 @@ impl Engine {
 
     // ---- command handling ---------------------------------------------------
 
+    fn start_recording(&mut self, profile: String, id: BusId, path: std::path::PathBuf) {
+        if self.recording.is_some() { return; }
+        let Some(bus) = self.app.buses.iter().find(|b| b.id == id && b.online && profile == self.app.profile_name) else {
+            self.app.recording_message = Some("The selected bus is no longer available".into());
+            self.send_state();
+            return;
+        };
+        match crate::recording::Recording::start(self.core.clone(), bus.tap_node(), path) {
+            Ok(r) => {
+                self.links.set_route(&r.source, &r.tap.as_ref().unwrap().node_name, true);
+                self.recording = Some(r);
+                self.app.recording = Some(id);
+                self.app.recording_message = None;
+                self.reconcile();
+            }
+            Err(e) => self.app.recording_message = Some(format!("Cannot record: {e}")),
+        }
+        self.send_state();
+    }
+
+    fn stop_recording(&mut self) {
+        let Some(r) = self.recording.as_mut() else { return };
+        let Some(tap) = &r.tap else { return };
+        self.links.set_route(&r.source, &tap.node_name, false);
+        r.stop();
+        self.app.recording = None;
+        self.app.recording_message = Some("Finishing WAV…".into());
+        // Dropping the tap destroys its ports and held links. Never connect
+        // anything new here, as this may be shutdown or a server disconnect.
+    }
+
+    // On the main loop only reap a finished worker. Shutdown must wait for
+    // the header and final write, even if the UI has already disappeared.
+    fn finish_recording(&mut self) {
+        self.stop_recording();
+        if let Some(mut r) = self.recording.take() {
+            self.app.recording_message = Some(match r.finish() {
+                Ok(()) => "WAV saved".into(),
+                Err(e) => format!("Recording stopped: {e}"),
+            });
+        }
+    }
+
     fn handle(&mut self, cmd: EngineCommand) {
         match cmd {
+            EngineCommand::StartRecording { profile, bus, path } => self.start_recording(profile, bus, path),
+            EngineCommand::StopRecording => {
+                if self.recording.is_some() {
+                    self.stop_recording();
+                    self.send_state();
+                }
+            }
             EngineCommand::SetGain { target, db } => {
                 match target {
                     Target::Strip { strip } => {
@@ -1707,6 +1765,7 @@ impl Engine {
                 if !self.built || name == self.app.profile_name {
                     return;
                 }
+                self.stop_recording();
                 self.save_now();
                 self.app.profile_name = name;
                 self.save_now();
@@ -1963,6 +2022,13 @@ fn run(
                 ml.quit();
                 return;
             }
+            // A file selection is a request for this live session only.
+            // Do not start recording later after a disconnected mixer returns.
+            if matches!(cmd, EngineCommand::StartRecording { .. })
+                && !shared.engine.borrow().as_ref().is_some_and(|e| e.borrow().built)
+            {
+                return;
+            }
             shared.queued.borrow_mut().push(cmd);
             shared.dispatch();
         })
@@ -2017,6 +2083,7 @@ fn session(
     let registry = core.get_registry_rc()?;
 
     let engine = Rc::new(RefCell::new(Engine {
+        recording: None,
         context: context.clone(),
         core: core.clone(),
         evt_tx: evt_tx.clone(),
@@ -2218,6 +2285,9 @@ fn session(
                     e.send_state();
                 }
                 if let Some(name) = removed_name {
+                    if e.recording.as_ref().is_some_and(|r| r.source == name) {
+                        e.stop_recording();
+                    }
                     // Drop stale proxies so the node re-binds if it reappears
                     // (device replug, strip/bus module reload) — but keep the
                     // proxy of a replacement that is already here.
@@ -2288,6 +2358,10 @@ fn session(
                 let now = std::time::Instant::now();
                 e.beeps.retain(|b| !b.is_done(now));
             }
+            if e.recording.as_ref().is_some_and(crate::recording::Recording::finished) {
+                e.finish_recording();
+                e.send_state();
+            }
             if e.built && e.apps_due.is_some_and(|t| t <= std::time::Instant::now()) {
                 e.apply_app_rules();
                 let apps = crate::apps::list(&e.model, &e.app_rules);
@@ -2332,6 +2406,7 @@ fn session(
     let mut e = engine.borrow_mut();
     // Its listener holds the engine, and the engine holds it: without this the
     // engine is never dropped and its modules are not unloaded.
+    e.finish_recording();
     e.unbind_metadata();
     if lost.get() && !shared.stop.get() {
         tracing::warn!("lost the connection to PipeWire; reconnecting");

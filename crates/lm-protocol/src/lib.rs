@@ -434,6 +434,10 @@ pub struct AppRoute {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording: Option<BusId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_message: Option<String>,
     /// Runtime only, never written into the profile.
     #[serde(default)]
     pub blocked_mics: BTreeMap<StripId, String>,
@@ -492,6 +496,11 @@ pub enum Target {
 /// Commands into the engine thread.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EngineCommand {
+    /// Only the desktop save dialog can authorize a recording path.
+    #[serde(skip)]
+    StartRecording { profile: String, bus: BusId, path: std::path::PathBuf },
+    #[serde(skip)]
+    StopRecording,
     SetDenoiseParams { strip: StripId, params: DenoiseParams },
     RetryHardware { target: Target },
     SetAppStrip { app: String, strip: Option<StripId> },
@@ -859,6 +868,8 @@ mod tests {
             profiles: vec!["Default".into()],
             apps: vec![],
             blocked_mics: Default::default(),
+            recording: None,
+            recording_message: None,
             take_default_output: true,
             volume_device: None,
         })
