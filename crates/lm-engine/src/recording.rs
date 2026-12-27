@@ -75,7 +75,7 @@ impl Queue {
     }
 }
 
-fn header(n: u32) -> [u8; 44] {
+pub(crate) fn header(n: u32) -> [u8; 44] {
     let mut h = [0; 44];
     h[..4].copy_from_slice(b"RIFF");
     h[4..8].copy_from_slice(&(36 + n).to_le_bytes());
@@ -121,7 +121,7 @@ fn drain_wav(file: &mut (impl Write + Seek), queue: &Queue, limit: u32) -> io::R
         }
         if queue.failed.load(Acquire) {
             break Err(io::Error::other(
-                "input format changed or recording buffer filled",
+                "recording input lost, format changed or buffer filled",
             ));
         }
         if stopped || last.elapsed() > Duration::from_secs(5) {
@@ -162,6 +162,10 @@ impl Recording {
             queue,
             worker: Some(worker),
         })
+    }
+
+    pub fn input_failed(&self) {
+        self.queue.fail();
     }
 
     pub fn stop(&mut self) {

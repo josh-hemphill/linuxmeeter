@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 lm-protocol = { path = "../lm-protocol" }
-pipewire = "0.10"
+pipewire = { version = "0.10", features = ["v0_3_49"] }
 libspa = "0.10"
 libc = "0.2"
 serde.workspace = true

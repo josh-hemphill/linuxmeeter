@@ -351,6 +351,48 @@ pub(crate) fn bus_graph(bus_name: &str, label: &str, hardware: bool) -> String {
     .to_string()
 }
 
+/// Add an optional, full-band de-esser after the normal compressor. The
+/// second compressor listens through a 24 dB/octave high-pass detector.
+pub(crate) fn deesser(args: String) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(&args).expect("internal filter JSON");
+    let g = &mut v["filter.graph"];
+    g["nodes"].as_array_mut().unwrap().push(json!({
+        "name":"ess","type":"lv2","plugin":LV2_COMP,
+        "control":{"enabled":1.0,"shpm":2.0,"shpf":5200.0,"al":0.025,"cr":6.0,"at":1.0,"rt":65.0,"mk":1.0}
+    }));
+    let links = g["links"].as_array_mut().unwrap();
+    for side in ["l", "r"] {
+        let output = format!("comp:out_{side}");
+        let link = links.iter_mut().find(|p| p["output"] == output).unwrap();
+        link["input"] = json!(format!("ess:in_{side}"));
+        links.push(json!({"output":format!("ess:out_{side}"),"input":format!("eq:in_{side}")}));
+    }
+    v.to_string()
+}
+
+pub(crate) fn delayed(args: String, ms: u16, muted: bool) -> String {
+    if ms == 0 {
+        return args;
+    }
+    let mut v: serde_json::Value = serde_json::from_str(&args).expect("internal bus JSON");
+    let g = &mut v["filter.graph"];
+    for (i, side) in ["l", "r"].iter().enumerate() {
+        let delay = format!("delay_{side}");
+        let tail = format!("tail_{side}");
+        g["nodes"].as_array_mut().unwrap().extend([
+            json!({"type":"builtin","name":delay,"label":"delay","config":{"max-delay":1.0},
+                "control":{"Delay (s)":f32::from(ms.min(500))/1000.0}}),
+            json!({"type":"builtin","name":tail,"label":"mixer","control":{"Gain 1":if muted {0.0} else {1.0}}})
+        ]);
+        g["links"].as_array_mut().unwrap().extend([
+            json!({"output":format!("lim:out_{side}"),"input":format!("{delay}:In")}),
+            json!({"output":format!("{delay}:Out"),"input":format!("{tail}:In 1")}),
+        ]);
+        g["outputs"][i] = json!(format!("{tail}:Out"));
+    }
+    v.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

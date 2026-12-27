@@ -14,3 +14,5 @@ pub mod params;
 pub mod persist;
 mod recording;
 pub mod registry;
+pub mod studio_audio;
+mod vban;
