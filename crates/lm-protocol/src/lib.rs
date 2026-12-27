@@ -347,7 +347,7 @@ impl Default for DenoiseParams {
 impl DenoiseParams {
     pub fn normalized(mut self) -> Self {
         self.threshold_pct = self.threshold_pct.min(99);
-        self.hold_ms = self.hold_ms.clamp(0, 1000);
+        self.hold_ms = self.hold_ms.clamp(200, 1000);
         self
     }
 
@@ -507,6 +507,9 @@ pub enum Target {
 /// Commands into the engine thread.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EngineCommand {
+    /// A local barrier for exporting state after all earlier edits.
+    #[serde(skip)]
+    Snapshot { reply: std::sync::mpsc::Sender<AppState> },
     SetStereo { strip: StripId, params: StereoParams },
     /// Only the desktop save dialog can authorize a recording path.
     #[serde(skip)]

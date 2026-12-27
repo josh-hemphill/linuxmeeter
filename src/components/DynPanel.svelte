@@ -364,7 +364,7 @@
         <div class="voicefields">
           <label>Speech threshold (%) <input type="number" min="0" max="99" step="1"
             value={voice.thresholdPct} onchange={(e) => commitVoice("thresholdPct", e.currentTarget)} /></label>
-          <label>Hold (ms) <input type="number" min="0" max="1000" step="1"
+          <label>Hold (ms) <input type="number" min="200" max="1000" step="1"
             value={voice.holdMs} onchange={(e) => commitVoice("holdMs", e.currentTarget)} /></label>
         </div>
         <div class="voiceinfo">Effective hold {Math.ceil(voice.holdMs / 10) * 10} ms · Adds about 30 ms when on</div>

@@ -86,7 +86,12 @@ pub fn pending_moves(
             let strip = strips
                 .iter()
                 .find(|s| s.id == id && s.kind == StripKind::Virtual)?;
-            let sink = model.node_by_name(&strip.node_base())?;
+            let name = strip.node_base();
+            let sink = model
+                .nodes
+                .values()
+                .filter(|n| n.name == name && n.media_class == "Audio/Sink" && n.serial != 0)
+                .max_by_key(|n| n.serial)?;
             (sent.get(&stream.id) != Some(&sink.serial)).then_some((stream.id, sink.serial))
         })
         .collect()
@@ -224,6 +229,20 @@ mod tests {
             pending_moves(&m, &r, &strips, &HashMap::from([(1, 1999)])),
             [(1, 2033)]
         );
+    }
+
+    #[test]
+    fn ignore_non_sinks_and_target_the_new_sink_during_a_rename() {
+        let mut m = model(&[
+            stream(1, "Firefox"),
+            (32, 44, "lm.strip.3", "Audio/Source", "other"),
+        ]);
+        let r = rules(&[("Firefox", 3)]);
+        let s = [strip(3, StripKind::Virtual)];
+        assert!(pending_moves(&m, &r, &s, &HashMap::new()).is_empty());
+        m.nodes
+            .extend(model(&[BROWSER, (35, 3000, "lm.strip.3", "Audio/Sink", "new")]).nodes);
+        assert_eq!(pending_moves(&m, &r, &s, &HashMap::new()), [(1, 3000)]);
     }
 
     #[test]

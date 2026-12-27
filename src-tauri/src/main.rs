@@ -198,12 +198,10 @@ async fn export_settings(
 }
 
 fn export_to(data: &AppData, path: &std::path::Path) -> Result<(), String> {
-    let state = data
-        .state
-        .read()
-        .expect("state lock")
-        .clone()
-        .ok_or("mixer is still starting")?;
+    // The last UI snapshot may predate recent EQ and fader edits.
+    let (reply, rx) = std::sync::mpsc::channel();
+    data.cmd_tx.send(EngineCommand::Snapshot { reply }).map_err(|_| "engine unavailable")?;
+    let state = rx.recv_timeout(Duration::from_secs(3)).map_err(|_| "mixer snapshot unavailable")?;
     let text =
         serde_json::to_string_pretty(&backup::collect(&state)?).map_err(|e| e.to_string())?;
     std::fs::write(path, text).map_err(|e| format!("could not write {}: {e}", path.display()))

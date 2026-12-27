@@ -1837,6 +1837,11 @@ impl Engine {
                 }
             }
             EngineCommand::SetAppStrip { app, strip } => self.set_app_strip(app, strip),
+            EngineCommand::Snapshot { reply } => {
+                if self.built {
+                    let _ = reply.send(self.app.clone());
+                }
+            }
             EngineCommand::RequestState => self.send_state(),
             EngineCommand::Beep { rising } => {
                 // Straight to the hardware: the remembered default device (never

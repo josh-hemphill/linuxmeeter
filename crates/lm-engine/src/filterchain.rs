@@ -507,6 +507,7 @@ mod tests {
             assert_eq!(dn["control"][&key[3..]], json!(value));
         }
         assert_eq!(voice_controls(p).map(|(_, v)| v), [60., 850., 0., 0.]);
+        assert_eq!(DenoiseParams { hold_ms: 0, ..p }.effective_hold_ms(), 200);
         let invalid = DenoiseParams { threshold_pct: 255, hold_ms: u16::MAX, ..p };
         assert_eq!(voice_controls(invalid).map(|(_, v)| v), [99., 1000., 0., 0.]);
     }

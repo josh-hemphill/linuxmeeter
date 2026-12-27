@@ -8,6 +8,7 @@ arch=(x86_64)
 url="https://github.com/Schnubbirunkel/linuxmeeter"
 license=(GPL-3.0-or-later)
 depends=(pipewire pipewire-audio lsp-plugins-lv2 webkit2gtk-4.1 gtk3 libayatana-appindicator)
+optdepends=('noise-suppression-for-voice: optional stereo RNNoise processing on microphone strips')
 makedepends=(rust cargo nodejs pnpm pkgconf clang)
 provides=(linuxmeeter)
 conflicts=(linuxmeeter-git)

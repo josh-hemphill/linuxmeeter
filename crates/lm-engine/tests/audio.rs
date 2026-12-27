@@ -1380,8 +1380,17 @@ fn voice_switch_is_local_to_the_mic_and_never_falls_back() {
         assert_ne!(old, new);
         assert_eq!(rig.link_count("external.mic", &mic.control_node()), 2);
         assert_eq!(rig.link_count(&mic.out_node(), &bus_a1().in_node()), 2);
-        e.send(EngineCommand::SetDenoiseParams { strip: 1, params: DenoiseParams { hold_ms: 123, ..voice } });
-        e.wait("live hold", |s| s.strips[0].denoise.hold_ms == 123);
+        e.send(EngineCommand::SetDenoiseParams { strip: 1, params: DenoiseParams { hold_ms: 223, ..voice } });
+        e.wait("live hold", |s| s.strips[0].denoise.hold_ms == 223);
+        let mut eq = EqParams::default();
+        eq.enabled = true;
+        eq.bands[0].gain_db = 2.5;
+        e.send(EngineCommand::SetEqParams { strip: 1, params: eq.clone() });
+        let (reply, rx) = std::sync::mpsc::channel();
+        e.send(EngineCommand::Snapshot { reply });
+        let snapshot = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(snapshot.strips[0].eq, eq);
+        assert_eq!(snapshot.strips[0].denoise.hold_ms, 223);
         rig.settle(300);
         assert_eq!(serial(&mic.control_node()), Some(new));
     }
