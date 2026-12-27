@@ -24,7 +24,7 @@ use pipewire::node::Node;
 use pipewire::proxy::Listener as ProxyListener;
 use pipewire::types::ObjectType;
 
-use crate::filterchain::{bus_args, hardware_strip_args, virtual_strip_args, LoadedModule};
+use crate::filterchain::{bus_graph, hardware_strip_args, virtual_strip_args, LoadedModule};
 use crate::links::{LinkManager, Route};
 use crate::meter::{MeterTap, SILENT_DB};
 use crate::params;
@@ -532,7 +532,7 @@ impl Engine {
     }
 
     fn load_bus_module(&mut self, b: &BusState) {
-        let args = bus_args(&b.node_base(), &b.label, b.target_hw_key.as_deref());
+        let args = bus_graph(&b.node_base(), &b.label, b.id.is_hardware());
         match LoadedModule::load(&self.context, "libpipewire-module-filter-chain", &args) {
             Ok(m) => {
                 self.bus_modules.insert(b.id, m);
@@ -1028,19 +1028,8 @@ impl Engine {
         else {
             return;
         };
-        let target = if hardware {
-            let Some(sink) = self
-                .default_sink
-                .clone()
-                .or_else(|| self.first_node("Audio/Sink"))
-            else {
-                tracing::warn!("no audio output to play to; bus not added");
-                return;
-            };
-            Some(sink)
-        } else {
-            None
-        };
+        // A new output has no implicit path to the current default sink.
+        let target = None;
         let label = self.unique_label(if hardware { "Speakers" } else { "Virtual Mic" });
         let b = bus(id, &label, target);
         let at = self
@@ -1070,7 +1059,7 @@ impl Engine {
         };
         let b = self.app.buses.remove(at);
         for s in &mut self.app.strips {
-            s.routes.insert(id, false);
+            s.routes.remove(&id);
         }
         let tap = self.bus_taps.remove(at);
         self.links.set_route(&b.tap_node(), &tap.node_name, false);
@@ -1110,7 +1099,7 @@ impl Engine {
         }
         for b in &mut self.app.buses {
             // A buses have a `.in` mix node; B buses are the source node itself.
-            let node = if b.target_hw_key.is_some() { b.in_node() } else { b.node_base() };
+            let node = if b.id.is_hardware() { b.in_node() } else { b.node_base() };
             let online = self.model.node_by_name(&node).is_some();
             if b.online != online {
                 b.online = online;
@@ -1233,6 +1222,7 @@ impl Engine {
         for b in &self.app.buses {
             let Some(target) = &b.target_hw_key else { continue };
             let pcm = self.pcm_seen.get(target).copied().or_else(|| pcm_device_from_name(target));
+            if !b.id.is_hardware() { continue; }
             if let Some(sink) = resolve_sink(target, pcm, &sinks) {
                 want.insert(
                     b.id,
@@ -1657,11 +1647,11 @@ impl Engine {
             }
             EngineCommand::SetBusTarget { bus, hw_key, channels } => {
                 if let Some(b) = self.app.buses.iter_mut().find(|b| b.id == bus) {
-                    if b.target_hw_key.is_none() {
+                    if !b.id.is_hardware() || hw_key.starts_with("lm.") {
                         return; // B buses are virtual sources; no target to set
                     }
                     let same_device = b.target_hw_key.as_deref() == Some(hw_key.as_str());
-                    b.target_hw_key = Some(hw_key);
+                    b.target_hw_key = (!hw_key.is_empty()).then_some(hw_key);
                     b.channels = channels;
                     if same_device {
                         // Only the channel pair changed: the bus output is
@@ -1942,7 +1932,8 @@ impl Engine {
 }
 
 fn routes(on: &[BusId]) -> std::collections::BTreeMap<BusId, bool> {
-    BusId::ALL.iter().map(|b| (*b, on.contains(b))).collect()
+    BusId::ALL.iter().filter(|b| **b != BusId::A5 || on.contains(b))
+        .map(|b| (*b, on.contains(b))).collect()
 }
 
 fn bus(id: BusId, label: &str, target: Option<String>) -> BusState {

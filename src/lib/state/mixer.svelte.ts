@@ -215,7 +215,7 @@ class MixerStore {
   setBusTarget(bus: BusId, hwKey: string, channels?: ChannelPair): void {
     const b = this.bus(bus);
     if (b) {
-      b.targetHwKey = hwKey;
+      b.targetHwKey = hwKey || null;
       if (channels !== undefined) b.channels = channels;
     }
     void ipc.setBusTarget(bus, hwKey, channels);

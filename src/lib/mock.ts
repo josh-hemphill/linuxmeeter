@@ -289,7 +289,7 @@ export const mockIpc: Ipc = {
   setBusTarget: (bus, hwKey, channels) => {
     const b = state.buses.find((x) => x.id === bus);
     if (b) {
-      b.targetHwKey = hwKey;
+      b.targetHwKey = hwKey || null;
       if (channels !== undefined) b.channels = channels;
     }
     return Promise.resolve();
@@ -391,7 +391,7 @@ export const mockIpc: Ipc = {
     const bus = {
       id,
       label: hardware ? `Speakers ${id}` : `Virtual Mic ${id}`,
-      targetHwKey: hardware ? (state.devices.find((d) => d.mediaClass === "Audio/Sink")?.nodeName ?? null) : null,
+      targetHwKey: null,
       online: true,
       gainDb: 0,
       mute: false,

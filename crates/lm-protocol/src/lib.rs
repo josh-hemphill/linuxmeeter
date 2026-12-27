@@ -11,6 +11,7 @@ pub enum BusId {
     A2,
     A3,
     A4,
+    A5,
     B1,
     B2,
     B3,
@@ -18,11 +19,12 @@ pub enum BusId {
 
 impl BusId {
     /// Every bus a mixer can have; a profile uses any subset (`AppState.buses`).
-    pub const ALL: [BusId; 7] = [
+    pub const ALL: [BusId; 8] = [
         BusId::A1,
         BusId::A2,
         BusId::A3,
         BusId::A4,
+        BusId::A5,
         BusId::B1,
         BusId::B2,
         BusId::B3,
@@ -30,7 +32,7 @@ impl BusId {
 
     /// A buses play to a hardware device; B buses are virtual microphones.
     pub fn is_hardware(&self) -> bool {
-        matches!(self, BusId::A1 | BusId::A2 | BusId::A3 | BusId::A4)
+        matches!(self, BusId::A1 | BusId::A2 | BusId::A3 | BusId::A4 | BusId::A5)
     }
 
     /// Lowercase node-name fragment: `lm.bus.a1`.
@@ -402,7 +404,7 @@ impl StripState {
 pub struct BusState {
     pub id: BusId,
     pub label: String,
-    /// `node.name` of the hardware sink this bus feeds (A buses). None = virtual source (B buses).
+    /// `node.name` of the hardware sink this bus feeds (A buses). None leaves an A bus unassigned. B buses never have a device.
     pub target_hw_key: Option<String>,
     /// Which two channels of the target sink this bus plays to, as 0-based
     /// indices into the device's channel order. `None` = the first pair.
@@ -432,7 +434,7 @@ impl BusState {
 
     /// Node whose output ports carry the post-limiter signal (meter tap point).
     pub fn tap_node(&self) -> String {
-        if self.target_hw_key.is_some() {
+        if self.id.is_hardware() {
             format!("{}.out", self.node_base())
         } else {
             self.node_base()
@@ -1199,7 +1201,7 @@ mod tests {
         let mut sorted = BusId::ALL;
         sorted.sort();
         assert_eq!(sorted, BusId::ALL);
-        assert_eq!(BusId::ALL.iter().filter(|b| b.is_hardware()).count(), 4);
+        assert_eq!(BusId::ALL.iter().filter(|b| b.is_hardware()).count(), 5);
         assert_eq!(BusId::A3.node_base(), "lm.bus.a3");
         assert_eq!(serde_json::to_value(BusId::B3).unwrap(), "B3");
     }

@@ -165,6 +165,11 @@ pub fn delete_profile(name: &str) -> io::Result<()> {
 
 /// Reset transient runtime state that should never survive a restart.
 fn sanitize(p: &mut Profile) {
+    for b in &mut p.buses {
+        if !b.id.is_hardware() || b.target_hw_key.as_deref().is_some_and(|k| k.is_empty() || k.starts_with("lm.")) {
+            b.target_hw_key = None;
+        }
+    }
     for s in &mut p.strips {
         s.stereo.balance = s.stereo.balance.clamp(-100, 100);
         s.denoise = if s.kind == StripKind::Hardware {

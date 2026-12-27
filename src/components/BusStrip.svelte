@@ -20,16 +20,16 @@
   }
   let { hue, bus }: Props = $props();
 
-  let isVirtual = $derived(bus.targetHwKey === null);
+  let isVirtual = $derived(bus.id.startsWith("B"));
   let deviceOptions = $derived(
     isVirtual
       ? []
-      : mixer.devices.filter((d) => d.mediaClass === "Audio/Sink").map((d) => ({ value: d.nodeName, label: d.description })),
+      : [{ value: "", label: "Unassigned" }, ...mixer.devices.filter((d) => d.mediaClass === "Audio/Sink").map((d) => ({ value: d.nodeName, label: d.description }))],
   );
   let deviceDisplay = $derived(
     isVirtual
       ? "virtual source"
-      : (mixer.devices.find((d) => d.nodeName === bus.targetHwKey)?.description ?? bus.targetHwKey ?? "—"),
+      : (mixer.devices.find((d) => d.nodeName === bus.targetHwKey)?.description ?? bus.targetHwKey ?? "Unassigned"),
   );
   // Channel row for the header: a dead stream (module failed to load) shows
   // "Error" (0); virtual (B) buses are stereo sources (2); A buses show the

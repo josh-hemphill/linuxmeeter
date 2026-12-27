@@ -1792,3 +1792,47 @@ fn virtual_mic_cut_slope_and_hardware_reconnect_are_independent() {
     e.stop();
     clear_config();
 }
+
+#[test]
+#[ignore = "private test server only"]
+fn unassigned_outputs_stay_outputs_through_a5_and_reattach() {
+    use lm_protocol::{BusId, EngineCommand};
+    clear_config();
+    let rig = Rig::new();
+    let mut e = RunningEngine::start();
+    for id in [BusId::A3, BusId::A4, BusId::A5] {
+        e.send(EngineCommand::AddBus { hardware: true });
+        e.wait("new hardware bus", |s| {
+            s.buses
+                .iter()
+                .any(|b| b.id == id && b.online && b.target_hw_key.is_none())
+        });
+    }
+    rig.settle(450);
+    assert!(!rig.node_exists("lm.bus.a5"));
+    assert!(rig.node_exists("lm.bus.a5.out"));
+    assert_eq!(rig.link_count("lm.bus.a5.out", SINK), 0);
+    for name in [SINK, ""] {
+        e.send(EngineCommand::SetBusTarget {
+            bus: BusId::A5,
+            hw_key: name.into(),
+            channels: None,
+        });
+        rig.settle(600);
+        assert_eq!(
+            rig.link_count("lm.bus.a5.out", SINK),
+            if name.is_empty() { 0 } else { 2 }
+        );
+    }
+    e.stop();
+    let mut e = RunningEngine::start();
+    e.wait("restored", |s| {
+        s.buses
+            .iter()
+            .any(|b| b.id == BusId::A5 && b.online && b.target_hw_key.is_none())
+    });
+    rig.settle(400);
+    assert_eq!(rig.link_count("lm.bus.a5.out", SINK), 0);
+    e.stop();
+    clear_config();
+}

@@ -291,12 +291,16 @@ fn voice_args(strip: &str, label: &str, params: lm_protocol::DenoiseParams, plug
 /// output plays to that device; None makes a B-bus that appears as a
 /// microphone (`media.class = Audio/Source`) for Discord/OBS/etc.
 pub fn bus_args(bus_name: &str, label: &str, hw_target: Option<&str>) -> String {
-    let playback_props = match hw_target {
+    bus_graph(bus_name, label, hw_target.is_some())
+}
+
+pub(crate) fn bus_graph(bus_name: &str, label: &str, hardware: bool) -> String {
+    let playback_props = match hardware {
         // The engine links the output to its device itself (LinkManager,
         // `sync_bus_outputs`). Left to the session manager, a missing target
         // made WirePlumber destroy this dont-reconnect stream — and with it
         // the whole bus — or, without dont-reconnect, play to the default.
-        Some(_) => json!({
+        true => json!({
             "node.name": format!("{bus_name}.out"),
             "node.description": format!("{label} (out)"),
             "audio.position": [ "FL", "FR" ],
@@ -305,7 +309,7 @@ pub fn bus_args(bus_name: &str, label: &str, hw_target: Option<&str>) -> String 
             "node.virtual": true,
             "state.restore-props": false,
         }),
-        None => json!({
+        false => json!({
             "node.name": bus_name,
             "node.description": label,
             "media.class": "Audio/Source",
