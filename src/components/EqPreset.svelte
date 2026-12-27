@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { exportEq, readEq, MAX_PRESET_SIZE } from "../lib/eqPreset";
+  import { exportEq, previewEq, MAX_PRESET_SIZE } from "../lib/eqPreset";
   import type { EqParams } from "../lib/types";
 
   let { eq, apply }: { eq: EqParams; apply: (next: EqParams) => void } = $props();
@@ -7,20 +7,21 @@
   let text = $state("");
   let preview = $derived.by(() => {
     try {
-      return { value: readEq(text), error: "" };
+      return { ...previewEq(text, eq), error: "" };
     } catch (e) {
-      return { value: null, error: e instanceof Error ? e.message : "Invalid preset" };
+      return { value: null, note: "", error: e instanceof Error ? e.message : "Invalid preset" };
     }
   });
 </script>
 
 <details bind:open ontoggle={() => { if (open) text = exportEq(eq); }}>
   <summary>EQ preset</summary>
-  <p>Copy this JSON to save the current EQ, or paste a preset to preview it.</p>
-  <textarea aria-label="EQ preset JSON" rows="4" bind:value={text} onfocus={(e) => e.currentTarget.select()}></textarea>
+  <p>Copy this JSON to save the current EQ, or paste LinuxMeeter JSON, parametric APO or linked EasyEffects EQ.</p>
+  <textarea aria-label="EQ preset" rows="4" bind:value={text} onfocus={(e) => e.currentTarget.select()}></textarea>
   {#if preview.value}
     {@const next = preview.value}
-    <p>{next.enabled ? "On" : "Off"} · {next.bands.length} bands + 4 color bands · {next.bands.map((b) => b.kind.replace("_", " ") + " " + b.freqHz + " Hz").join(", ")}</p>
+    {#if preview.note}<p>{preview.note}</p>{/if}
+    <p>{next.enabled ? "On" : "Off"} · {next.bands.length} bands + 4 color bands · {next.bands.map((b) => b.kind.replace("_", " ") + " " + b.freqHz + " Hz " + b.gainDb + " dB Q " + b.q).join(", ")}</p>
     <button onclick={() => { apply(next); open = false; }}>Apply EQ and colors</button>
   {:else}
     <p role="alert">{text.length > MAX_PRESET_SIZE ? "Preset too large" : preview.error}</p>

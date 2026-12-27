@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { exportEq, readEq, MAX_PRESET_SIZE } from "./eqPreset";
+import { exportEq, previewEq, readEq, MAX_PRESET_SIZE } from "./eqPreset";
 import type { EqParams } from "./types";
 
 const band = { kind: "peak" as const, freqHz: 1000, gainDb: -2, q: 1, slope: 0 };
@@ -20,4 +20,23 @@ it("refuses malformed, oversized and unsupported inputs without truncating bands
     exportEq(eq).replace("high_cut", "ladspa")]) {
     expect(() => readEq(text)).toThrow();
   }
+});
+
+it("previews APO filters and preserves colors without executing instructions", () => {
+  const line = "Filter 1: ON PK Fc 1000 Hz Gain -2 dB Q 1";
+  const preview = previewEq("Preamp: -3 dB\n" + line, eq);
+  expect(preview.value.bands).toEqual([band]);
+  expect(preview.value.color).toEqual(eq.color);
+  expect(preview.note).toContain("-3 dB");
+  for (const s of ["Include: private.txt\n" + line, line.replace("PK","VST"), (line + "\n").repeat(13)]) {
+    expect(() => previewEq(s, eq)).toThrow();
+  }
+});
+it("accepts one linked EasyEffects EQ and rejects split channels", () => {
+  const preset = (split: boolean) => JSON.stringify({output:{"equalizer#0":{
+    "split-channels":split, "num-bands":1,
+    left:{band0:{type:"Bell",frequency:1000,gain:-2,q:1}}
+  }}});
+  expect(previewEq(preset(false),eq).value.bands).toEqual([band]);
+  expect(() => previewEq(preset(true),eq)).toThrow();
 });
