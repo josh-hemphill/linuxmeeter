@@ -69,11 +69,11 @@ const state: AppState = {
   takeDefaultOutput: false,
   volumeDevice: null,
   strips: [
-    { id: 1, kind: "hardware", label: "Mic", hwKey: "alsa_input.usb-ZOOM_Corporation_UAC-2", online: true, gainDb: -4, mute: false, solo: false, routes: routes(["A2", "B1"]), gate: defaultGate(), comp: defaultComp(), eq: defaultEq() },
-    { id: 2, kind: "hardware", label: "Line In", hwKey: "alsa_input.pci-0000_31_00.4.analog-stereo", online: true, gainDb: -12, mute: false, solo: false, routes: routes(["A1"]), gate: defaultGate(), comp: defaultComp(), eq: defaultEq() },
-    { id: 3, kind: "virtual", label: "System", hwKey: null, online: true, gainDb: 0, mute: false, solo: false, routes: routes(["A1", "A2"]), gate: defaultGate(), comp: defaultComp(), eq: defaultEq() },
-    { id: 4, kind: "virtual", label: "Music", hwKey: null, online: true, gainDb: -3.2, mute: false, solo: false, routes: routes(["A1", "A2", "B1"]), gate: defaultGate(), comp: defaultComp(), eq: defaultEq() },
-    { id: 5, kind: "virtual", label: "Chat", hwKey: null, online: true, gainDb: -6, mute: false, solo: false, routes: routes(["A2", "B1"]), gate: defaultGate(), comp: defaultComp(), eq: defaultEq() },
+    { id: 1, kind: "hardware", label: "Mic", hwKey: "alsa_input.usb-ZOOM_Corporation_UAC-2", online: true, gainDb: -4, mute: false, solo: false, routes: routes(["A2", "B1"]), gate: defaultGate(), comp: defaultComp(), denoise: { enabled: false, thresholdPct: 60, holdMs: 250 }, eq: defaultEq() },
+    { id: 2, kind: "hardware", label: "Line In", hwKey: "alsa_input.pci-0000_31_00.4.analog-stereo", online: true, gainDb: -12, mute: false, solo: false, routes: routes(["A1"]), gate: defaultGate(), comp: defaultComp(), denoise: { enabled: false, thresholdPct: 60, holdMs: 250 }, eq: defaultEq() },
+    { id: 3, kind: "virtual", label: "System", hwKey: null, online: true, gainDb: 0, mute: false, solo: false, routes: routes(["A1", "A2"]), gate: defaultGate(), comp: defaultComp(), denoise: { enabled: false, thresholdPct: 60, holdMs: 250 }, eq: defaultEq() },
+    { id: 4, kind: "virtual", label: "Music", hwKey: null, online: true, gainDb: -3.2, mute: false, solo: false, routes: routes(["A1", "A2", "B1"]), gate: defaultGate(), comp: defaultComp(), denoise: { enabled: false, thresholdPct: 60, holdMs: 250 }, eq: defaultEq() },
+    { id: 5, kind: "virtual", label: "Chat", hwKey: null, online: true, gainDb: -6, mute: false, solo: false, routes: routes(["A2", "B1"]), gate: defaultGate(), comp: defaultComp(), denoise: { enabled: false, thresholdPct: 60, holdMs: 250 }, eq: defaultEq() },
   ],
   buses: [
     { id: "A1", label: "Speakers", targetHwKey: "alsa_output.pci-0000_2f_00.1.hdmi-stereo", online: true, gainDb: 0, mute: false, limiter: defaultLimiter(), eq: defaultEq() },
@@ -237,6 +237,13 @@ export const mockIpc: Ipc = {
     if (s) s.gate = { ...params };
     return Promise.resolve();
   },
+  retryHardware: () => Promise.resolve(),
+  setDenoiseParams: (stripId, params) => {
+    const s = findStrip(stripId);
+    if (s?.kind === "hardware") s.denoise = params;
+    emitState();
+    return Promise.resolve();
+  },
   setCompParams: (stripId, params) => {
     const s = findStrip(stripId);
     if (s) s.comp = { ...params };
@@ -350,7 +357,7 @@ export const mockIpc: Ipc = {
       solo: false,
       routes: routes(hw ? [] : ["A1"]),
       gate: defaultGate(),
-      comp: defaultComp(),
+      comp: defaultComp(), denoise: { enabled: false, thresholdPct: 60, holdMs: 250 },
       eq: defaultEq(),
     };
     const at = hw ? state.strips.filter((s) => s.kind === "hardware").length : state.strips.length;

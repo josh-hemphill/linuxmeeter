@@ -30,6 +30,7 @@
     nameTitle?: string;
     /** Shows an × that removes the strip (second click confirms). */
     onremove?: () => void;
+    onretry?: () => void;
     removeTitle?: string;
   }
   let {
@@ -47,6 +48,7 @@
     onrename,
     nameTitle,
     onremove,
+    onretry,
     removeTitle = "Remove",
   }: Props = $props();
 
@@ -130,6 +132,9 @@
       >
         {label}
       </div>
+    {/if}
+    {#if onretry && !editing}
+      <button class="rm" title="Reconnect this device" aria-label="Reconnect {label}" onclick={onretry}>↻</button>
     {/if}
     {#if onremove && !editing}
       <button class="rm" class:armed title={armed ? "Click again to remove" : removeTitle} onclick={remove}>
@@ -245,6 +250,7 @@
     font: 500 9px var(--mono);
   }
   .head:hover .rm,
+  .rm:focus-visible,
   .rm.armed {
     opacity: 1;
   }

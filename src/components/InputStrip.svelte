@@ -56,6 +56,7 @@
     }}
     onrename={(v) => mixer.rename({ strip: strip.id }, v)}
     nameTitle={`Shortcut id: strip:${strip.id}`}
+    onretry={strip.kind === "hardware" ? () => mixer.retryHardware({ strip: strip.id }) : undefined}
     onremove={() => mixer.removeStrip(strip.id)}
     removeTitle="Remove this strip"
   />
@@ -107,12 +108,12 @@
       </button>
       <button
         class="pbtn"
-        class:active={strip.gate.enabled || strip.comp.enabled}
-        aria-pressed={strip.gate.enabled || strip.comp.enabled}
-        title="Open dynamics (gate + compressor)"
+        class:active={strip.gate.enabled || strip.comp.enabled || strip.denoise.enabled}
+        aria-pressed={strip.gate.enabled || strip.comp.enabled || strip.denoise.enabled}
+        title={mixer.blockedMics[strip.id] ?? "Open voice, gate and compressor controls"}
         onclick={() => (ui.dynStrip = strip.id)}
       >
-        DYN
+        {mixer.blockedMics[strip.id] ? "BLOCKED" : strip.denoise.enabled ? "VOICE" : "DYN"}
       </button>
     </div>
   </div>

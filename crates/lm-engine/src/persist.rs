@@ -161,6 +161,11 @@ pub fn delete_profile(name: &str) -> io::Result<()> {
 /// Reset transient runtime state that should never survive a restart.
 fn sanitize(p: &mut Profile) {
     for s in &mut p.strips {
+        s.denoise = if s.kind == StripKind::Hardware {
+            s.denoise.normalized()
+        } else {
+            Default::default()
+        };
         s.solo = false;
         // `online` is recomputed against the live registry at build time.
         s.online = s.kind == StripKind::Virtual;
@@ -208,6 +213,7 @@ mod tests {
             routes: routes(&[BusId::A1]),
             gate: GateParams::default(),
             comp: Default::default(),
+            denoise: Default::default(),
             eq: EqParams::default(),
         }
     }
@@ -291,6 +297,25 @@ mod tests {
 
     /// Solo is a live performance state. Restoring it would leave the user
     /// silently muted on every other strip after a restart.
+    #[test]
+    fn voice_settings_round_trip_without_activating_virtual_strips() {
+        let mut p = profile(vec![strip(1, StripKind::Hardware), strip(2, StripKind::Virtual)]);
+        let old = profile_toml(&p).unwrap();
+        let mut legacy: toml::Value = toml::from_str(&old).unwrap();
+        legacy["strips"][0].as_table_mut().unwrap().remove("denoise");
+        let old: Profile = legacy.try_into().unwrap();
+        assert!(!old.strips[0].denoise.enabled);
+        for strip in &mut p.strips {
+            strip.denoise = lm_protocol::DenoiseParams { enabled: true, threshold_pct: 60, hold_ms: 842 };
+        }
+        let mut restored: Profile = toml::from_str(&profile_toml(&p).unwrap()).unwrap();
+        sanitize(&mut restored);
+        let voice = restored.strips[0].denoise;
+        assert_eq!(voice, p.strips[0].denoise);
+        assert_eq!(voice.effective_hold_ms(), 850);
+        assert!(!restored.strips[1].denoise.enabled);
+    }
+
     #[test]
     fn sanitize_clears_solo() {
         let mut s = strip(1, StripKind::Virtual);

@@ -15,6 +15,12 @@ export interface GateParams {
   holdMs: number;
 }
 
+export interface DenoiseParams {
+  enabled: boolean;
+  thresholdPct: number;
+  holdMs: number;
+}
+
 export interface CompParams {
   enabled: boolean;
   thresholdDb: number;
@@ -72,6 +78,7 @@ export interface StripState {
   routes: Record<BusId, boolean>;
   gate: GateParams;
   comp: CompParams;
+  denoise: DenoiseParams;
   eq: EqParams;
 }
 
@@ -108,6 +115,7 @@ export interface AppRoute {
 
 export interface AppState {
   apps?: AppRoute[];
+  blockedMics?: Record<number, string>;
   strips: StripState[];
   buses: BusState[];
   devices: DeviceInfo[];

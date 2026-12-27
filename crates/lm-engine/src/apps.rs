@@ -132,6 +132,7 @@ mod tests {
             routes: Default::default(),
             gate: Default::default(),
             comp: Default::default(),
+            denoise: Default::default(),
             eq: Default::default(),
             channels: None,
         }

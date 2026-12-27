@@ -112,20 +112,20 @@ const LV2_LIMITER: &str = "http://lsp-plug.in/plugins/lv2/limiter_stereo";
 
 fn strip_graph() -> serde_json::Value {
     json!({
-    "nodes": [
-        { "type": "lv2", "name": "gate", "plugin": LV2_GATE },
-        { "type": "lv2", "name": "comp", "plugin": LV2_COMP },
-        { "type": "lv2", "name": "eq",   "plugin": LV2_EQ },
-    ],
-    "links": [
-        { "output": "gate:out_l", "input": "comp:in_l" },
-        { "output": "gate:out_r", "input": "comp:in_r" },
-        { "output": "comp:out_l", "input": "eq:in_l" },
-        { "output": "comp:out_r", "input": "eq:in_r" },
-    ],
-    "inputs":  [ "gate:in_l", "gate:in_r" ],
-    "outputs": [ "eq:out_l", "eq:out_r" ],
-})
+        "nodes": [
+            { "type": "lv2", "name": "gate", "plugin": LV2_GATE },
+            { "type": "lv2", "name": "comp", "plugin": LV2_COMP },
+            { "type": "lv2", "name": "eq",   "plugin": LV2_EQ },
+        ],
+        "links": [
+            { "output": "gate:out_l", "input": "comp:in_l" },
+            { "output": "gate:out_r", "input": "comp:in_r" },
+            { "output": "comp:out_l", "input": "eq:in_l" },
+            { "output": "comp:out_r", "input": "eq:in_r" },
+        ],
+        "inputs":  [ "gate:in_l", "gate:in_r" ],
+        "outputs": [ "eq:out_l", "eq:out_r" ],
+    })
 }
 
 /// Module args for a virtual input strip: an `Audio/Sink` other apps play
@@ -180,10 +180,14 @@ pub fn virtual_strip_args(sink_name: &str, label: &str, autoconnect_output: bool
 /// session manager, `target.object` would always link the device's first
 /// channel pair, ignoring the strip's channel selection.
 pub fn hardware_strip_args(strip_name: &str, label: &str) -> String {
+    hardware_args(strip_name, label, strip_graph()).to_string()
+}
+
+fn hardware_args(strip_name: &str, label: &str, graph: serde_json::Value) -> serde_json::Value {
     json!({
         "node.description": label,
         "media.name": label,
-        "filter.graph": strip_graph(),
+        "filter.graph": graph,
         "capture.props": {
             "node.name": format!("{strip_name}.cap"),
             "node.description": format!("{label} (capture)"),
@@ -204,7 +208,61 @@ pub fn hardware_strip_args(strip_name: &str, label: &str) -> String {
             "state.restore-props": false,
         },
     })
-    .to_string()
+}
+
+/// Only a fixed, locally trusted provider is permitted. No name, directory,
+/// control key, or unparsed graph comes from an imported profile.
+pub fn voice_strip_args(strip_name: &str, label: &str, params: lm_protocol::DenoiseParams) -> Option<String> {
+    let plugin = rnnoise_provider()?;
+    Some(voice_args(strip_name, label, params, &plugin))
+}
+
+fn rnnoise_provider() -> Option<String> {
+    // An explicit local override is also useful for portable builds. Never
+    // search cwd, generic LADSPA_PATH, or directories from a profile.
+    let dirs = match std::env::var_os("LINUXMEETER_RNNOISE_DIR") {
+        Some(dir) => vec![std::path::PathBuf::from(dir)],
+        None => ["/usr/lib64/ladspa", "/usr/lib/ladspa", "/usr/lib/x86_64-linux-gnu/ladspa",
+                 "/usr/lib/aarch64-linux-gnu/ladspa", "/app/lib/ladspa"]
+            .into_iter().map(std::path::PathBuf::from).collect(),
+    };
+    dirs.into_iter().filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("librnnoise_ladspa.so"))
+        .find(|file| file.is_file())?.to_str().map(str::to_owned)
+}
+
+pub fn voice_controls(params: lm_protocol::DenoiseParams) -> [(&'static str, f32); 4] {
+    let p = params.normalized();
+    [
+        ("dn:VAD Threshold (%)", f32::from(p.threshold_pct)),
+        ("dn:VAD Grace Period (ms)", f32::from(p.effective_hold_ms())),
+        ("dn:Retroactive VAD Grace (ms)", 0.0),
+        ("dn:Dry Mix", 0.0),
+    ]
+}
+
+fn voice_args(strip: &str, label: &str, params: lm_protocol::DenoiseParams, plugin: &str) -> String {
+    let mut graph = strip_graph();
+    let mut control = json!({});
+    for (key, value) in voice_controls(params) {
+        control[&key[3..]] = json!(value);
+    }
+    graph["nodes"].as_array_mut().unwrap().insert(0, json!({
+        "name": "dn", "type": "ladspa", "plugin": plugin,
+        "label": "noise_suppressor_stereo", "control": control,
+    }));
+    graph["links"].as_array_mut().unwrap().extend([
+        json!({ "output": "dn:Output (L)", "input": "gate:in_l" }),
+        json!({ "output": "dn:Output (R)", "input": "gate:in_r" }),
+    ]);
+    graph["inputs"] = json!(["dn:Input (L)", "dn:Input (R)"]);
+    let mut args = hardware_args(strip, label, graph);
+    // Fix this processor's sample rate, never the desktop graph clock.
+    args["audio.rate"] = json!(48000);
+    for side in ["capture.props", "playback.props"] {
+        args[side]["audio.rate"] = json!(48000);
+    }
+    args.to_string()
 }
 
 /// Module args for an output bus.
@@ -401,6 +459,27 @@ mod tests {
         assert_eq!(v["playback.props"]["node.name"], "lm.bus.b1");
         assert_eq!(v["playback.props"]["media.class"], "Audio/Source");
         assert!(v["playback.props"].get("target.object").is_none());
+    }
+
+    #[test]
+    fn voice_is_fully_wet_stereo_before_dynamics() {
+        use lm_protocol::DenoiseParams;
+        let p = DenoiseParams { enabled: true, threshold_pct: 60, hold_ms: 842 };
+        let args = parse(&voice_args("lm.strip.1", "Mic", p, "/test/provider.so"));
+        assert_eq!(args["audio.rate"], 48000);
+        assert_eq!(args["capture.props"]["node.autoconnect"], false);
+        assert!(args["capture.props"].get("target.object").is_none());
+        let g = &args["filter.graph"];
+        assert_eq!(g["inputs"], json!(["dn:Input (L)", "dn:Input (R)"]));
+        assert_eq!(g["outputs"], json!(["eq:out_l", "eq:out_r"]));
+        let dn = &g["nodes"][0];
+        assert_eq!(dn["label"], "noise_suppressor_stereo");
+        for (key, value) in voice_controls(p) {
+            assert_eq!(dn["control"][&key[3..]], json!(value));
+        }
+        assert_eq!(voice_controls(p).map(|(_, v)| v), [60., 850., 0., 0.]);
+        let invalid = DenoiseParams { threshold_pct: 255, hold_ms: u16::MAX, ..p };
+        assert_eq!(voice_controls(invalid).map(|(_, v)| v), [99., 1000., 0., 0.]);
     }
 
     #[test]

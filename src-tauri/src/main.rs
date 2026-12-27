@@ -373,6 +373,20 @@ fn set_gate_params(
 }
 
 #[tauri::command]
+fn set_denoise_params(
+    data: tauri::State<AppData>,
+    strip_id: StripId,
+    params: lm_protocol::DenoiseParams,
+) -> Result<(), String> {
+    send(&data, EngineCommand::SetDenoiseParams { strip: strip_id, params })
+}
+
+#[tauri::command]
+fn retry_hardware(data: tauri::State<AppData>, target: Target) -> Result<(), String> {
+    send(&data, EngineCommand::RetryHardware { target })
+}
+
+#[tauri::command]
 fn set_comp_params(
     data: tauri::State<AppData>,
     strip_id: StripId,
@@ -1113,6 +1127,8 @@ fn main() {
             set_solo,
             set_route,
             set_gate_params,
+            set_denoise_params,
+            retry_hardware,
             set_comp_params,
             set_eq_params,
             set_limiter_params,

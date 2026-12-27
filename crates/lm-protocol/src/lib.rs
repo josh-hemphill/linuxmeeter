@@ -295,9 +295,41 @@ pub struct StripState {
     pub routes: BTreeMap<BusId, bool>,
     pub gate: GateParams,
     pub comp: CompParams,
+    #[serde(default)]
+    pub denoise: DenoiseParams,
     /// `default` so profiles written before the EQ existed still load.
     #[serde(default)]
     pub eq: EqParams,
+}
+
+/// Opt-in speech suppression on a hardware input. Saving user intent
+/// separately from graph availability prevents a missing plug-in opening a mic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DenoiseParams {
+    pub enabled: bool,
+    pub threshold_pct: u8,
+    pub hold_ms: u16,
+}
+
+impl Default for DenoiseParams {
+    fn default() -> Self {
+        Self { enabled: false, threshold_pct: 60, hold_ms: 250 }
+    }
+}
+
+impl DenoiseParams {
+    pub fn normalized(mut self) -> Self {
+        self.threshold_pct = self.threshold_pct.min(99);
+        self.hold_ms = self.hold_ms.clamp(0, 1000);
+        self
+    }
+
+    /// The provider truncates milliseconds to 10 ms frames. Never shorten
+    /// a requested hold, and keep the original milliseconds in the profile.
+    pub fn effective_hold_ms(self) -> u16 {
+        self.normalized().hold_ms.div_ceil(10) * 10
+    }
 }
 
 impl StripState {
@@ -387,6 +419,9 @@ pub struct AppRoute {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
+    /// Runtime only, never written into the profile.
+    #[serde(default)]
+    pub blocked_mics: BTreeMap<StripId, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub apps: Vec<AppRoute>,
     pub strips: Vec<StripState>,
@@ -442,6 +477,8 @@ pub enum Target {
 /// Commands into the engine thread.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum EngineCommand {
+    SetDenoiseParams { strip: StripId, params: DenoiseParams },
+    RetryHardware { target: Target },
     SetAppStrip { app: String, strip: Option<StripId> },
     SetGain {
         target: Target,
@@ -695,6 +732,7 @@ mod tests {
             routes: BusId::ALL.iter().map(|b| (*b, false)).collect(),
             gate: GateParams::default(),
             comp: CompParams::default(),
+            denoise: Default::default(),
             eq: EqParams::default(),
         }
     }
@@ -805,6 +843,7 @@ mod tests {
             profile_name: "Default".into(),
             profiles: vec!["Default".into()],
             apps: vec![],
+            blocked_mics: Default::default(),
             take_default_output: true,
             volume_device: None,
         })

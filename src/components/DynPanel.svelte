@@ -12,6 +12,14 @@
   }
   let { strip }: Props = $props();
 
+  function commitVoice(field: "thresholdPct" | "holdMs", input: HTMLInputElement) {
+    if (!input.value || !input.validity.valid) {
+      input.value = String(strip.denoise[field]);
+      return;
+    }
+    mixer.setDenoiseParams(strip.id, { [field]: input.valueAsNumber });
+  }
+
   // ---- compressor transfer curve ----
   const CW = 150;
   const CH = 150;
@@ -330,6 +338,34 @@
       </button>
     </header>
 
+    {#if strip.kind === "hardware"}
+      {@const voice = strip.denoise}
+      {@const blocked = mixer.blockedMics[strip.id]}
+      <section class="voice">
+        <div class="sechead">
+          <span class="secname">VOICE · RNNoise</span>
+          <button class="enbtn" aria-pressed={voice.enabled} class:active={voice.enabled}
+            onclick={() => mixer.setDenoiseParams(strip.id, { enabled: !voice.enabled })}>
+            {voice.enabled ? "ON" : "OFF"}
+          </button>
+        </div>
+        <div class="voicefields">
+          <label>Speech threshold (%) <input type="number" min="0" max="99" step="1"
+            value={voice.thresholdPct} onchange={(e) => commitVoice("thresholdPct", e.currentTarget)} /></label>
+          <label>Hold (ms) <input type="number" min="0" max="1000" step="1"
+            value={voice.holdMs} onchange={(e) => commitVoice("holdMs", e.currentTarget)} /></label>
+        </div>
+        <div class="voiceinfo">Effective hold {Math.ceil(voice.holdMs / 10) * 10} ms · Adds about 30 ms when on</div>
+        {#if blocked}
+          <div role="alert">{blocked}. Mic blocked. Turning off sends unfiltered audio.
+            <button class="enbtn" onclick={() => mixer.retryHardware({ strip: strip.id })}>RETRY</button>
+          </div>
+        {:else if voice.enabled && !strip.online}
+          <div role="status">Waiting for capture device and filter.</div>
+        {/if}
+      </section>
+    {/if}
+
     <section>
       <div class="sechead">
         <span class="secname">COMPRESSOR</span>
@@ -408,6 +444,13 @@
 </div>
 
 <style>
+  .voice { display: grid; gap: 7px; }
+  .voicefields { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+  .voicefields input { width: 56px; background: var(--bg-1); color: var(--text-1); padding: 3px; }
+  .voicefields, .voiceinfo { color: var(--text-2); font-size: 11px; }
+  .voice [role="alert"] { color: var(--text-1); font-size: 12px; }
+  .voice .active { color: var(--accent); }
+
   .scrim {
     position: fixed;
     inset: 0;
@@ -418,6 +461,8 @@
     justify-content: center;
   }
   .panel {
+    max-height: calc(100vh - 24px);
+    overflow-y: auto;
     width: 420px;
     background: var(--bg-2);
     border: 1px solid var(--border-1);

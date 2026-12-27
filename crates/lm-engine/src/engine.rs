@@ -380,6 +380,7 @@ impl Engine {
                 routes: routes(&[BusId::B1]),
                 gate: GateParams::default(),
                 comp: CompParams::default(),
+                denoise: Default::default(),
                 eq: EqParams::default(),
             });
             next_id += 1;
@@ -402,6 +403,7 @@ impl Engine {
                 routes: routes(&on),
                 gate: GateParams::default(),
                 comp: CompParams::default(),
+                denoise: Default::default(),
                 eq: EqParams::default(),
             });
             next_id += 1;
@@ -482,11 +484,19 @@ impl Engine {
     }
 
     fn load_strip_module(&mut self, strip: &StripState) {
+        self.app.blocked_mics.remove(&strip.id);
         let args = match (&strip.kind, &strip.hw_key) {
             // No target in the capture props: the engine links the device
             // (and channel pair) to `.cap` itself — see sync_pre_taps.
-            (StripKind::Hardware, Some(_)) => hardware_strip_args(&strip.node_base(), &strip.label),
-            _ => virtual_strip_args(&strip.node_base(), &strip.label, false),
+            (StripKind::Hardware, _) if strip.denoise.enabled => {
+                let Some(args) = crate::filterchain::voice_strip_args(&strip.node_base(), &strip.label, strip.denoise) else {
+                    self.app.blocked_mics.insert(strip.id, "RNNoise LADSPA plug-in missing".into());
+                    return;
+                };
+                args
+            }
+            (StripKind::Hardware, _) => hardware_strip_args(&strip.node_base(), &strip.label),
+            (StripKind::Virtual, _) => virtual_strip_args(&strip.node_base(), &strip.label, false),
         };
         match LoadedModule::load(&self.context, "libpipewire-module-filter-chain", &args) {
             Ok(m) => {
@@ -494,6 +504,9 @@ impl Engine {
             }
             Err(e) => {
                 tracing::error!("strip {} failed to load: {e}", strip.label);
+                if strip.denoise.enabled {
+                    self.app.blocked_mics.insert(strip.id, "Voice filter failed to load".into());
+                }
                 // The node will never appear; mark the strip offline so the
                 // UI shows an error badge instead of a channel picker.
                 if let Some(s) = self.app.strips.iter_mut().find(|s| s.id == strip.id) {
@@ -529,6 +542,14 @@ impl Engine {
         };
         self.remember_streams(&strip.node_base());
         self.nodes.remove(&strip.control_node());
+        // Withhold the capture link until the replacement control node
+        // has bound and received the saved controls, including mute.
+        if strip.kind == StripKind::Hardware {
+            self.sync_pre_taps();
+            if let Some(s) = self.app.strips.iter_mut().find(|s| s.id == id) {
+                s.online = false;
+            }
+        }
         self.strip_modules.remove(&id); // drop unloads the old module
         self.load_strip_module(&strip);
         self.reconcile();
@@ -689,6 +710,7 @@ impl Engine {
         self.pre_bus_taps.clear();
         self.pre_routes.clear();
         self.strip_modules.clear();
+        self.app.blocked_mics.clear();
         self.bus_modules.clear();
         self.nodes.clear();
         self.wanted_controls.clear();
@@ -739,7 +761,7 @@ impl Engine {
             .strips
             .iter()
             .zip(&self.app.strips)
-            .filter(|(new, old)| new.label != old.label || new.hw_key != old.hw_key)
+            .filter(|(new, old)| new.label != old.label || new.hw_key != old.hw_key || new.denoise.enabled != old.denoise.enabled)
             .map(|(new, _)| new.id)
             .collect();
         let reload_buses: Vec<BusId> = p
@@ -915,6 +937,7 @@ impl Engine {
             routes: routes(&on),
             gate: GateParams::default(),
             comp: CompParams::default(),
+            denoise: Default::default(),
             eq: EqParams::default(),
         };
         // Hardware strips are listed before virtual ones (as in the window),
@@ -951,6 +974,7 @@ impl Engine {
             return;
         };
         let strip = self.app.strips.remove(at);
+        self.app.blocked_mics.remove(&id);
         self.app_rules.retain(|name, dest| {
             if *dest != id { return true }
             self.pending_release.insert(name.clone());
@@ -1055,6 +1079,8 @@ impl Engine {
                     s.hw_key
                         .as_deref()
                         .is_some_and(|k| self.model.node_by_name(k).is_some())
+                        && self.nodes.contains_key(&s.control_node())
+                        && self.strip_modules.get(&s.id).is_some_and(LoadedModule::is_alive)
                         && self.model.node_by_name(&s.control_node()).is_some()
                 }
                 StripKind::Virtual => self.model.node_by_name(&s.node_base()).is_some(),
@@ -1074,6 +1100,13 @@ impl Engine {
             }
         }
         changed
+    }
+
+    fn capture_ready(&self, s: &StripState) -> bool {
+        let name = s.control_node();
+        self.nodes.get(&name).is_some_and(|(id, _)| {
+            self.model.node_by_name(&name).is_some_and(|n| *id == n.id)
+        }) && self.strip_modules.get(&s.id).is_some_and(LoadedModule::is_alive)
     }
 
     /// Create/drop the pre-DSP taps and point them at the right sources:
@@ -1129,7 +1162,7 @@ impl Engine {
                 // channel pair to the strip's `.cap` node (the capture stream
                 // does not autoconnect and is targetless, so the session manager never
                 // links a default pair over ours).
-                if s.kind == StripKind::Hardware {
+                if s.kind == StripKind::Hardware && self.capture_ready(s) {
                     wanted.insert(Route {
                         out: source,
                         input: s.control_node(),
@@ -1315,6 +1348,13 @@ impl Engine {
         self.set_props(&strip.control_node(), &params::filter_params(&pairs));
     }
 
+    fn apply_voice(&self, strip: &StripState) {
+        if strip.kind == StripKind::Hardware && strip.denoise.enabled {
+            let controls = crate::filterchain::voice_controls(strip.denoise);
+            self.set_props(&strip.control_node(), &params::filter_params(&controls));
+        }
+    }
+
     fn apply_comp(&self, strip: &StripState) {
         let c = &strip.comp;
         let pairs: Vec<(&str, f32)> = vec![
@@ -1367,6 +1407,7 @@ impl Engine {
             .find(|s| s.control_node() == node_name)
         {
             self.apply_gain(Target::Strip { strip: s.id });
+            self.apply_voice(s);
             self.apply_gate(s);
             self.apply_comp(s);
             self.apply_eq(s);
@@ -1457,6 +1498,28 @@ impl Engine {
                     self.apply_gate(s);
                 }
                 self.dirty = true;
+            }
+            EngineCommand::RetryHardware { target } => {
+                self.reconcile();
+                match target {
+                    Target::Strip { strip } if self.app.strips.iter().any(|s| s.id == strip && s.kind == StripKind::Hardware) => self.reload_strip(strip),
+                    Target::Bus { bus } if bus.is_hardware() => self.reload_bus(bus),
+                    _ => return,
+                }
+                self.sync_online();
+                self.send_state();
+            }
+            EngineCommand::SetDenoiseParams { strip, params } => {
+                let Some(s) = self.app.strips.iter_mut().find(|s| s.id == strip && s.kind == StripKind::Hardware) else { return };
+                let rebuild = s.denoise.enabled != params.enabled;
+                s.denoise = params.normalized();
+                if rebuild {
+                    self.reload_strip(strip);
+                } else if let Some(s) = self.app.strips.iter().find(|s| s.id == strip) {
+                    self.apply_voice(s);
+                }
+                self.sync_online();
+                self.send_state();
             }
             EngineCommand::SetCompParams { strip, params } => {
                 if let Some(s) = self.app.strips.iter_mut().find(|s| s.id == strip) {
@@ -1827,6 +1890,8 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 
 /// What outlives a connection to PipeWire.
 struct Carry {
+    app_rules: crate::apps::Rules,
+    pending_release: HashSet<String>,
     app: AppState,
     /// `app` holds a mixer that was running, so rebuild that one.
     resuming: bool,
@@ -1900,6 +1965,8 @@ fn run(
     };
 
     let mut carry = Carry {
+        app_rules: Default::default(),
+        pending_release: Default::default(),
         app: AppState::default(),
         resuming: false,
         default_sink: None,
@@ -1960,9 +2027,9 @@ fn session(
         wanted_controls: HashSet::new(),
         metadata: None,
         metadata_id: None,
-        app_rules: Default::default(),
+        app_rules: std::mem::take(&mut carry.app_rules),
         sent_targets: Default::default(),
-        pending_release: Default::default(),
+        pending_release: std::mem::take(&mut carry.pending_release),
         apps_due: None,
         default_sink: carry.default_sink.clone(),
         default_source: carry.default_source.clone(),
@@ -2013,6 +2080,9 @@ fn session(
                                 if let Ok(node) = registry.bind::<Node, _>(global) {
                                     e.nodes.insert(name.clone(), (global.id, node));
                                     e.apply_all_for(&name);
+                                    if e.built && name.ends_with(".cap") {
+                                        e.sync_pre_taps();
+                                    }
                                 }
                             }
                         }
@@ -2144,6 +2214,9 @@ fn session(
                     if e.nodes.get(&name).is_some_and(|(bound, _)| *bound == id) {
                         e.nodes.remove(&name);
                     }
+                    if e.built && name.ends_with(".cap") {
+                        e.sync_pre_taps();
+                    }
                     let changed = e.sync_online();
                     if e.built {
                         if changed && !name.starts_with("lm.") {
@@ -2260,6 +2333,8 @@ fn session(
             carry.resuming = true;
         }
         carry.app = std::mem::take(&mut e.app);
+        carry.app_rules = std::mem::take(&mut e.app_rules);
+        carry.pending_release = std::mem::take(&mut e.pending_release);
         carry.default_sink = e.default_sink.take();
         carry.default_source = e.default_source.take();
         carry.pcm_seen = std::mem::take(&mut e.pcm_seen);

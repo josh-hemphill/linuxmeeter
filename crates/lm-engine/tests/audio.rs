@@ -388,6 +388,7 @@ fn strip(id: u32) -> StripState {
         routes: Default::default(),
         gate: Default::default(),
         comp: Default::default(),
+        denoise: Default::default(),
         eq: Default::default(),
     };
     s.gain_db = 0.0;
@@ -414,6 +415,39 @@ fn make_transparent(rig: &Rig, control_node: &str) {
     rig.set_props(control_node, &params::filter_params(&[("gate:enabled", 0.0), ("comp:enabled", 0.0), ("eq:enabled", 0.0)]));
     rig.set_props(control_node, &params::channel_volumes(1.0));
     rig.set_props(control_node, &params::mute(false));
+}
+
+/// Requires the actual optional provider, never included in the default suite.
+#[test]
+#[ignore = "requires Werman 1.22 and private PipeWire"]
+fn optional_stereo_voice_filter_loads_and_processes() {
+    if std::env::var_os("LM_TEST_RNNOISE").is_none() {
+        return;
+    }
+    use lm_engine::filterchain::{voice_controls, voice_strip_args};
+    let p = lm_protocol::DenoiseParams { enabled: true, threshold_pct: 0, hold_ms: 842 };
+    let mut rig = Rig::new();
+    let cap = "lm.strip.test.cap";
+    rig.want_control(cap);
+    rig.load(&voice_strip_args("lm.strip.test", "Voice", p).expect("missing test provider"));
+    rig.settle(500);
+    make_transparent(&rig, cap);
+    rig.tone("lm.test.voice", 1000.0, 0.2);
+    rig.settle(300);
+    let output = rig.tap("voice", "lm.strip.test.out");
+    rig.route("lm.test.voice", cap, true);
+    rig.settle(500);
+    assert_eq!(rig.link_count("lm.test.voice", cap), 2);
+    // The model can suppress a steady tone completely. Compare with a
+    // test-only dry reference in the same graph to prove signal continuity.
+    rig.set_props(cap, &params::filter_params(&[("dn:Dry Mix", 1.0)]));
+    rig.settle(400);
+    let peak = rig.measure(&output, 500)[0];
+    assert!(peak.is_finite() && peak > -24.0, "no dry reference: {peak}");
+    rig.set_props(cap, &params::filter_params(&voice_controls(lm_protocol::DenoiseParams { threshold_pct: 99, ..p })));
+    rig.settle(1200);
+    let gated = rig.measure(&output, 500)[0];
+    assert!(gated < peak - 10.0, "wet graph did not suppress the tone: {peak} -> {gated}");
 }
 
 /// Build the production signal path: tone -> strip (gate/comp/eq) -> A1
@@ -1250,5 +1284,69 @@ fn remembered_apps_are_pointed_at_their_strip_even_after_a_restart() {
 
     send(EngineCommand::Shutdown);
     rig.settle(300);
+    clear_config();
+}
+
+/// Also run once with LINUXMEETER_RNNOISE_DIR pointing at an empty directory.
+/// A requested provider that cannot load must never expose the unfiltered mic.
+#[test]
+#[ignore = "requires the private daemon"]
+fn voice_switch_is_local_to_the_mic_and_never_falls_back() {
+    use lm_protocol::{DenoiseParams, EngineCommand, Target};
+    clear_config();
+    let mut rig = Rig::new();
+    rig.tone("external.mic", 1000.0, 0.1);
+    rig.settle(250);
+    let mut mic = strip(1);
+    mic.kind = StripKind::Hardware;
+    mic.hw_key = Some("external.mic".into());
+    mic.mute = true;
+    mic.routes.insert(lm_protocol::BusId::A1, true);
+    let other = strip(2);
+    let profile = lm_engine::persist::Profile {
+        apps: Default::default(),
+        volume_device: None,
+        take_default_output: false,
+        strips: vec![mic.clone(), other.clone()],
+        buses: vec![bus_a1()],
+    };
+    lm_engine::persist::save_profile("Default", &profile).unwrap();
+    let mut e = RunningEngine::start();
+    e.wait("mic online", |s| s.strips[0].online && s.strips[1].online);
+    rig.settle(400);
+    let serial = |name: &str| rig.state.borrow().model.node_by_name(name).map(|n| n.serial);
+    let other_before = serial(&other.node_base()).unwrap();
+    let old = serial(&mic.control_node()).unwrap();
+    assert_eq!(rig.link_count("external.mic", &mic.control_node()), 2);
+
+    let voice = DenoiseParams { enabled: true, hold_ms: 842, threshold_pct: 60 };
+    e.send(EngineCommand::SetDenoiseParams { strip: 1, params: voice });
+    e.wait("voice preference", |s| s.strips[0].denoise == voice);
+    rig.settle(600);
+    if e.state.blocked_mics.contains_key(&1) {
+        assert!(std::env::var_os("LM_TEST_RNNOISE").is_none(), "expected the test provider");
+        assert!(!e.state.strips[0].online);
+        assert_eq!(serial(&mic.control_node()), None);
+        assert_eq!(rig.link_count("external.mic", &mic.control_node()), 0);
+        assert_eq!(rig.link_count(&mic.out_node(), &bus_a1().in_node()), 0);
+        e.send(EngineCommand::RetryHardware { target: Target::Strip { strip: 1 } });
+    } else {
+        e.wait("processed mic", |s| s.strips[0].online);
+        let new = serial(&mic.control_node()).unwrap();
+        assert_ne!(old, new);
+        assert_eq!(rig.link_count("external.mic", &mic.control_node()), 2);
+        assert_eq!(rig.link_count(&mic.out_node(), &bus_a1().in_node()), 2);
+        e.send(EngineCommand::SetDenoiseParams { strip: 1, params: DenoiseParams { hold_ms: 123, ..voice } });
+        e.wait("live hold", |s| s.strips[0].denoise.hold_ms == 123);
+        rig.settle(300);
+        assert_eq!(serial(&mic.control_node()), Some(new));
+    }
+    assert!(e.state.strips[0].mute);
+    e.send(EngineCommand::SetDenoiseParams { strip: 1, params: DenoiseParams::default() });
+    e.wait("manual bypass", |s| !s.strips[0].denoise.enabled && s.strips[0].online);
+    rig.settle(400);
+    assert_eq!(rig.link_count("external.mic", &mic.control_node()), 2);
+    assert_eq!(serial(&other.node_base()), Some(other_before));
+    e.stop();
     clear_config();
 }

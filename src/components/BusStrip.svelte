@@ -58,6 +58,7 @@
     }}
     onrename={(v) => mixer.rename({ bus: bus.id }, v)}
     nameTitle={`Shortcut id: ${bus.id}`}
+    onretry={isVirtual ? undefined : () => mixer.retryHardware({ bus: bus.id })}
     onremove={() => mixer.removeBus(bus.id)}
     removeTitle="Remove this bus"
   />

@@ -4,11 +4,12 @@
  * backend. Continuous controls (fader drags) throttle IPC to one call per
  * animation frame, with a guaranteed final send.
  */
-import { CH_NULL, type AppRoute, type AppState, type BusId, type BusState, type ChannelPair, type StripKind, type CompParams, type DeviceInfo, type EqParams, type GateParams, type LimiterParams, type StripState } from "../types";
+import { CH_NULL, type AppRoute, type AppState, type BusId, type BusState, type ChannelPair, type StripKind, type CompParams, type DenoiseParams, type DeviceInfo, type EqParams, type GateParams, type LimiterParams, type StripState } from "../types";
 import { ipc, type Target } from "../ipc";
 import { ingestFrame, setWindowVisible } from "./meters";
 
 class MixerStore {
+  blockedMics = $state<Record<number, string>>({});
   apps = $state<AppRoute[]>([]);
   strips = $state<StripState[]>([]);
   buses = $state<BusState[]>([]);
@@ -78,6 +79,7 @@ class MixerStore {
     this.devices = s.devices;
     this.profileName = s.profileName;
     this.apps = s.apps ?? [];
+    this.blockedMics = s.blockedMics ?? {};
     this.profiles = s.profiles ?? [s.profileName];
     this.takeDefaultOutput = s.takeDefaultOutput;
     this.volumeDevice = s.volumeDevice ?? null;
@@ -149,6 +151,17 @@ class MixerStore {
     const s = this.strip(stripId);
     if (s) s.gate = params;
     void ipc.setGateParams(stripId, params);
+  }
+
+  retryHardware(target: Target): void {
+    void ipc.retryHardware(target);
+  }
+
+  setDenoiseParams(stripId: number, patch: Partial<DenoiseParams>): void {
+    const s = this.strip(stripId);
+    if (s?.kind !== "hardware") return;
+    s.denoise = { ...s.denoise, ...patch };
+    void ipc.setDenoiseParams(stripId, s.denoise);
   }
 
   setCompParams(stripId: number, params: CompParams): void {
