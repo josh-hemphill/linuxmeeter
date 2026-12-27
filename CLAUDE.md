@@ -248,24 +248,24 @@ this one. Filter types include low/high cut (LSP hi-pass/lo-pass).
 
 ### Strips and buses
 
-Strips are added/removed at runtime (`AddStrip`/`RemoveStrip`, up to `MAX_STRIPS`); ids are
-never reused within a profile. Buses are a subset of `BusId::ALL` (A1–A4 hardware outputs,
-B1–B3 virtual mics); `strip_taps`/`bus_taps` stay index-aligned with `app.strips`/
+Strips can be added or removed at runtime up to `MAX_STRIPS`. IDs must be unique
+in a profile. Removing a channel retires affected pads so reused IDs cannot restore sends.
+Buses are a subset of `BusId::ALL` (A1–A5 hardware outputs, B1–B3 virtual mics).
+`strip_taps`/`bus_taps` stay index-aligned with `app.strips`/
 `app.buses`, so inserts and removals touch both. The devices programs pick (a virtual
 strip's sink, a B bus's source) set `node.virtual = false` explicitly — filter-chain
 defaults to true, and then pipewire-pulse drops the HARDWARE flag and KDE hides them.
 
-A buses' outputs do not autoconnect: `sync_bus_outputs` (run on every reconcile) links
-`lm.bus.aN.out` to its device through the LinkManager. `resolve_sink` takes `target_hw_key`
-itself, else the sink of the same card with the closest name (a port renamed, e.g. DP
-`hdmi-stereo` → HDMI `hdmi-stereo-extra2`), never another card's. Bus devices are global:
-`switch_profile` runs `carry_bus_targets` (same bus id, else label).
+`sync_bus_outputs` explicitly links each assigned A bus to the selected device.
+Ordinary recovery can follow a renamed port on the same card. Exact profile previews
+and A buses pinned by Studio sessions require the selected device. Unassigned
+outputs have no hardware link. `carry_bus_targets` carries assigned device choices
+between regular profiles.
 
-A buses also carry an output EQ (`BusState.eq`, `SetBusEqParams`, `apply_bus_eq`): their
-filter graph is `eq` → `lim` (B buses stay limiter-only, so the virtual mics never get
-the listener's speaker correction). Same `para_equalizer_x16_stereo` and `eq_pairs` as
-the strips; the EQ panel takes `strip` or `bus`. The bus GR display is computed from the
-pre-EQ tap, so with a strong EQ boost it under-reports the limiter.
+Each A and B bus has independent EQ before its limiter, followed by optional delay.
+The EQ uses the strips' `para_equalizer_x16_stereo` and `eq_pairs`. The panel accepts
+`strip` or `bus`. The gain reduction display uses the pre-EQ tap and can under-report
+limiting when EQ boosts the signal.
 
 ### Pre-DSP meters (gain reduction display)
 
@@ -360,8 +360,8 @@ to save a new one under that name.
 - **`mockup/index.html` is the living design spec**; `src/styles/tokens.css` is the
   ported single source of truth for color/layout. Accent is amber `#FFB020`. Use the
   tokens, don't hardcode colors.
-- The window is **non-resizable** and self-sizes: `StripRack.svelte` measures its groups
-  and calls `setContentSize` whenever the strip/bus population changes.
+- The desktop window is resizable. The shell saves its normal logical dimensions
+  and clamps the restored size to the current display. The channel rack scrolls.
 - Tauri 2 window APIs silently no-op without `src-tauri/capabilities/default.json`
   granting `core:window:allow-*`. Don't remove or trim that file.
 - WebKitGTK caches Vite modules across dev-server restarts and renders the UI unstyled;
