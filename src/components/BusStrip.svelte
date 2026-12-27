@@ -97,17 +97,15 @@
       >
         {bus.limiter.enabled ? "ON" : "OFF"}
       </button>
-      {#if !isVirtual}
-        <button
-          class="limbtn"
-          class:active={bus.eq.enabled}
-          aria-pressed={bus.eq.enabled}
-          title="Output EQ: corrects how these speakers / headphones sound to you. Not heard on the virtual microphones (B buses)."
-          onclick={() => (ui.eqBus = bus.id)}
-        >
-          EQ
-        </button>
-      {/if}
+      <button
+        class="limbtn"
+        class:active={bus.eq.enabled}
+        aria-pressed={bus.eq.enabled}
+        title={isVirtual ? "EQ for this virtual microphone, before limiting" : "Output EQ for this device"}
+        onclick={() => (ui.eqBus = bus.id)}
+      >
+        EQ
+      </button>
     </div>
   </div>
   <GrMeter

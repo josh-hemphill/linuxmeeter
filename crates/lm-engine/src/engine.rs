@@ -1346,9 +1346,6 @@ impl Engine {
     }
 
     fn apply_bus_eq(&self, bus: &BusState) {
-        if !bus.id.is_hardware() {
-            return;
-        }
         let pairs = params::eq_pairs(&bus.eq);
         let borrowed: Vec<(&str, f32)> = pairs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         self.set_props(&bus.in_node(), &params::filter_params(&borrowed));

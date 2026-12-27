@@ -338,8 +338,7 @@ pub struct BusState {
     pub gain_db: f32,
     pub mute: bool,
     pub limiter: LimiterParams,
-    /// Output EQ (A buses only: corrects the speakers / headset without
-    /// touching what the virtual microphones carry). Off by default.
+    /// Per-bus EQ before the limiter. Off by default.
     #[serde(default)]
     pub eq: EqParams,
 }

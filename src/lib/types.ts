@@ -85,7 +85,7 @@ export interface BusState {
   gainDb: number;
   mute: boolean;
   limiter: LimiterParams;
-  /** Output EQ — A buses only (speaker / headphone correction). */
+  /** Bus EQ before the limiter, including virtual mics. */
   eq: EqParams;
 }
 

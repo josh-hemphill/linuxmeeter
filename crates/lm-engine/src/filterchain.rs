@@ -237,31 +237,19 @@ pub fn bus_args(bus_name: &str, label: &str, hw_target: Option<&str>) -> String 
             "state.restore-props": false,
         }),
     };
-    // A buses get an output EQ ahead of the limiter (room / headphone
-    // correction, so the limiter still catches what a boost adds). B buses —
-    // the virtual microphones — stay limiter-only.
-    let graph = if hw_target.is_some() {
-        json!({
-            "nodes": [
-                { "type": "lv2", "name": "eq",  "plugin": LV2_EQ },
-                { "type": "lv2", "name": "lim", "plugin": LV2_LIMITER },
-            ],
-            "links": [
-                { "output": "eq:out_l", "input": "lim:in_l" },
-                { "output": "eq:out_r", "input": "lim:in_r" },
-            ],
-            "inputs":  [ "eq:in_l", "eq:in_r" ],
-            "outputs": [ "lim:out_l", "lim:out_r" ],
-        })
-    } else {
-        json!({
-            "nodes": [
-                { "type": "lv2", "name": "lim", "plugin": LV2_LIMITER },
-            ],
-            "inputs":  [ "lim:in_l", "lim:in_r" ],
-            "outputs": [ "lim:out_l", "lim:out_r" ],
-        })
-    };
+    // Both kinds of bus limit after EQ so boosts are covered.
+    let graph = json!({
+        "nodes": [
+            { "type": "lv2", "name": "eq",  "plugin": LV2_EQ },
+            { "type": "lv2", "name": "lim", "plugin": LV2_LIMITER },
+        ],
+        "links": [
+            { "output": "eq:out_l", "input": "lim:in_l" },
+            { "output": "eq:out_r", "input": "lim:in_r" },
+        ],
+        "inputs":  [ "eq:in_l", "eq:in_r" ],
+        "outputs": [ "lim:out_l", "lim:out_r" ],
+    });
     json!({
         "node.description": label,
         "media.name": label,
@@ -440,11 +428,11 @@ mod tests {
     }
 
     #[test]
-    fn b_bus_dsp_is_a_limiter() {
+    fn b_bus_processes_eq_before_limiting_and_keeps_source() {
         let v = parse(&bus_args("lm.bus.b1", "Stream Mic", None));
-        assert_eq!(v["filter.graph"]["nodes"].as_array().unwrap().len(), 1);
-        assert_eq!(v["filter.graph"]["nodes"][0]["name"], "lim");
-        assert_eq!(v["filter.graph"]["inputs"][0], "lim:in_l");
+        let a = parse(&bus_args("lm.bus.a1", "Monitor", Some("test")));
+        assert_eq!(v["filter.graph"], a["filter.graph"]);
+        assert_eq!(v["playback.props"]["media.class"], "Audio/Source");
     }
 
     /// A buses: EQ, then the limiter — the "eq:" / "lim:" Props prefixes are

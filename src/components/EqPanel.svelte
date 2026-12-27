@@ -4,7 +4,7 @@
   import { ui } from "../lib/state/ui.svelte";
   import { EQ_FMAX, EQ_FMIN, freqToX, hasGain, responseCurve, xToFreq } from "../lib/utils/eq";
 
-  /** The EQ of an input strip, or the output EQ of an A bus. */
+  /** The EQ of an input strip, or the EQ of an output bus. */
   interface Props {
     strip?: StripState;
     bus?: BusState;
@@ -227,7 +227,7 @@
     setBand(hit, { q: Math.round(q * 100) / 100 });
   }
 
-  /** Where this EQ can be copied: other strips, or the other A buses. */
+  /** Where this EQ can be copied: other strips, or buses of the same kind. */
   interface CopyTarget {
     key: string;
     label: string;
@@ -239,7 +239,7 @@
           .filter((s) => s.id !== strip.id)
           .map((s) => ({ key: `s${s.id}`, label: s.label, apply: (eq: EqParams) => mixer.setEqParams(s.id, eq) }))
       : mixer.buses
-          .filter((b) => b.id !== bus?.id && b.targetHwKey !== null)
+          .filter((b) => bus && b.id !== bus.id && b.id[0] === bus.id[0])
           .map((b) => ({ key: b.id, label: `${b.id} ${b.label}`, apply: (eq: EqParams) => mixer.setBusEqParams(b.id, eq) })),
   );
   let copied = $state<string | null>(null);
@@ -276,7 +276,7 @@
 <div class="scrim" onclick={(e) => e.target === e.currentTarget && close()}>
   <div class="panel" role="dialog" aria-label="Equalizer">
     <header>
-      <div class="title">{bus ? "OUTPUT EQ" : "EQ"} <span class="sub">{copied ?? label}</span></div>
+      <div class="title">{bus ? (bus.id.startsWith("B") ? "MIC EQ" : "OUTPUT EQ") : "EQ"} <span class="sub">{copied ?? label}</span></div>
       {#if others.length}
         <select
           class="enbtn copy"

@@ -19,7 +19,7 @@ class UiStore {
   appsOpen = $state(false);
   /** Strip id whose EQ panel is open, or null. */
   eqStrip = $state<number | null>(null);
-  /** A bus whose output EQ panel is open, or null. */
+  /** Bus whose output EQ panel is open, or null. */
   eqBus = $state<BusId | null>(null);
   /** Strip id whose Dynamics (gate/comp) panel is open, or null. */
   dynStrip = $state<number | null>(null);
