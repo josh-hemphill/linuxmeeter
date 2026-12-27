@@ -533,7 +533,16 @@ fn phone_snapshot(mut state: AppState) -> Option<String> {
     state.studio = Default::default();
     state.recording = None;
     state.recording_message = None;
-    state.devices.retain(|d| d.node_name.starts_with("alsa_") || d.node_name.starts_with("bluez_"));
+    // The phone controls channels by ID. Device keys may embed network
+    // addresses even when the corresponding device is currently offline.
+    state.devices.clear();
+    state.volume_device = None;
+    for strip in &mut state.strips {
+        strip.hw_key = None;
+    }
+    for bus in &mut state.buses {
+        bus.target_hw_key = None;
+    }
     serde_json::to_string(&ServerMsg::State { state: &state }).ok()
 }
 
@@ -589,7 +598,37 @@ mod tests {
             node_name: "private-source".into(), description: "private-filter".into(),
             media_class: "Audio/Source".into(), serial: 1, channels: 2, id: 1,
         });
+        state.volume_device = Some("private-volume".into());
+        state.strips.push(lm_protocol::StripState {
+            id: 1,
+            kind: lm_protocol::StripKind::Hardware,
+            label: "Mic".into(),
+            hw_key: Some("rtp-source.192.168.1.22".into()),
+            channels: None,
+            online: false,
+            gain_db: 0.,
+            mute: true,
+            solo: false,
+            routes: Default::default(),
+            gate: Default::default(),
+            comp: Default::default(),
+            denoise: Default::default(),
+            stereo: Default::default(),
+            eq: Default::default(),
+        });
+        state.buses.push(lm_protocol::BusState {
+            id: BusId::A1,
+            label: "Out".into(),
+            target_hw_key: Some("private-output".into()),
+            channels: None,
+            online: false,
+            gain_db: 0.,
+            mute: false,
+            limiter: Default::default(),
+            eq: Default::default(),
+        });
         let json = super::phone_snapshot(state).unwrap();
+        assert!(json.contains("Mic") && !json.contains("192.168.1.22"));
         assert!(!json.contains("recording"));
         assert!(!json.contains("private-") && !json.contains("\"apps\""));
     }

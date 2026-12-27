@@ -190,6 +190,14 @@ impl Engine {
 
     pub(in crate::engine) fn attach(&mut self, key: &str, patch: Patch, summary: String) {
         for (from, to) in &patch.edges {
+            if let Some(bus) = self
+                .app
+                .buses
+                .iter()
+                .find(|b| b.id.is_hardware() && b.in_node() == *to)
+            {
+                self.studio.pinned.insert(bus.id);
+            }
             self.links.set_route(from, to, true)
         }
         self.studio.patches.insert(key.into(), patch);
@@ -433,6 +441,9 @@ impl Engine {
                 p.ready = false;
                 p.started = Instant::now();
                 if let (Some(d), Some(id)) = (dst, output) {
+                    if id.is_hardware() {
+                        self.studio.pinned.insert(id);
+                    }
                     self.links.set_route(&p.endpoint, &d, true);
                     p.edges.push((p.endpoint.clone(), d));
                     label.push_str(&format!(" · → {id:?}"));

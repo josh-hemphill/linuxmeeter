@@ -10,6 +10,9 @@ use patches::Patch;
 
 #[derive(Default)]
 pub(super) struct Runtime {
+    // The final bus can still contain delayed or queued session audio after
+    // a patch stops. It must not follow a same-card replacement device.
+    pub(super) pinned: HashSet<BusId>,
     lease: Option<(u32, Instant)>,
     patches: HashMap<String, Patch>,
 }
@@ -36,8 +39,8 @@ impl Engine {
     }
 
     pub(super) fn reset_studio(&mut self) {
-        self.release();
         self.stop_patches();
+        self.release();
         self.app.studio.generation = next_id();
     }
 
@@ -65,6 +68,13 @@ impl Engine {
                     || b.in_node() == name
             })
         {
+            if self.app.buses.iter().any(|b| {
+                self.studio.pinned.contains(&b.id) && b.target_hw_key.as_deref() == Some(name)
+            }) {
+                self.app.studio.notice = Some(
+                    "Session output disconnected. Reconnect it or choose another output.".into(),
+                );
+            }
             self.reset_studio();
             self.send_state();
         }

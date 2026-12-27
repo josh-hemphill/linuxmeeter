@@ -48,6 +48,7 @@ fn require_private_daemon() {
 struct State {
     // Keep short-lived links too. Serial numbers survive global ID reuse.
     seen_links: Vec<(u64, u64)>,
+    seen_routes: Vec<(String, String)>,
     model: GraphModel,
     links: LinkManager,
     /// Node names we want proxies for, so params can be written to them.
@@ -83,6 +84,7 @@ impl Rig {
 
         let state = Rc::new(RefCell::new(State {
             seen_links: vec![],
+            seen_routes: vec![],
             model: GraphModel::default(),
             links: LinkManager::default(),
             wanted: HashSet::new(),
@@ -128,6 +130,9 @@ impl Rig {
                                 let serial = |id| s.model.nodes.get(&id).map(|node| node.serial);
                                 if let (Some(out), Some(input)) = (serial(l.output_node), serial(l.input_node)) {
                                     s.seen_links.push((out, input));
+                                    let from = s.model.nodes[&l.output_node].name.clone();
+                                    let to = s.model.nodes[&l.input_node].name.clone();
+                                    s.seen_routes.push((from, to));
                                 }
                                 s.model.links.insert(global.id, l);
                             }
@@ -240,6 +245,16 @@ impl Rig {
         accum
     }
 
+    fn source(&mut self, name: &str, freq: f32, amplitude: f32) {
+        self.tones.push(Tone::with_class(
+            self.core.clone(),
+            name,
+            freq,
+            [amplitude; 2],
+            "Audio/Source",
+        ));
+    }
+
     fn tone(&mut self, name: &str, freq: f32, amplitude: f32) {
         self.tones.push(Tone::new(self.core.clone(), name, freq, [amplitude; 2]));
     }
@@ -310,7 +325,12 @@ struct Tone {
 
 impl Tone {
     fn new(core: CoreRc, name: &str, freq: f32, amplitude: [f32; 2]) -> Self {
+        Self::with_class(core, name, freq, amplitude, "Stream/Output/Audio")
+    }
+
+    fn with_class(core: CoreRc, name: &str, freq: f32, amplitude: [f32; 2], class: &str) -> Self {
         let props = properties! {
+            "media.class" => class,
             *pipewire::keys::MEDIA_TYPE => "Audio",
             *pipewire::keys::MEDIA_CATEGORY => "Playback",
             *pipewire::keys::NODE_NAME => name,
@@ -983,6 +1003,12 @@ fn clear_config() -> std::path::PathBuf {
 }
 
 fn test_sink(rig: &Rig, name: &str, position: &str) -> Node {
+    sink_with_ports(rig, name, position, false)
+}
+
+fn sink_with_ports(rig: &Rig, name: &str, position: &str, monitor: bool) -> Node {
+    let config =
+        format!("{{ mode = dsp, monitor = {monitor}, control = false, position = preserve }}");
     rig.core
         .create_object::<Node>(
             "adapter",
@@ -992,7 +1018,7 @@ fn test_sink(rig: &Rig, name: &str, position: &str) -> Node {
                 "media.class" => "Audio/Sink",
                 "audio.position" => position,
                 "object.linger" => "false",
-                "adapter.auto-port-config" => "{ mode = dsp, monitor = false, control = false, position = preserve }",
+                "adapter.auto-port-config" => config.as_str(),
             },
         )
         .expect("test sink")
@@ -1220,15 +1246,43 @@ fn the_mixer_comes_back_after_pipewire_restarts() {
     e.wait("solo", |s| s.strips[0].solo && s.take_default_output);
 
     for round in 0..3 {
+        let output = dir.join(format!("lost{round}.wav"));
+        std::thread::sleep(Duration::from_millis(800));
+        e.snapshot();
+        let (reply, rx) = std::sync::mpsc::channel();
+        let bus = e.state.buses[0].id;
+        e.send(EngineCommand::StartRecording {
+            profile: e.state.profile_name.clone(),
+            generation: e.state.studio.generation,
+            buses: vec![bus],
+            gain: 0,
+            path: output.clone(),
+            reply,
+        });
+        rx.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+        e.wait("active recording", |s| s.recording == Some(bus));
+        std::thread::sleep(Duration::from_millis(900));
         daemon.kill();
         e.wait("everything offline", |s| {
             s.devices.is_empty() && s.strips.iter().all(|x| !x.online) && s.buses.iter().all(|x| !x.online)
         });
+        assert!(e.state.recording.is_none());
+        assert_eq!(e.state.recording_message.as_deref(), Some("WAV saved"));
+        let bytes = std::fs::read(&output).unwrap();
+        assert!(bytes.len() > 44);
+        let n = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
+        assert_eq!(n, bytes.len() - 44);
+        assert_eq!(n % 4, 0);
+        eprintln!(
+            "round {round} bus {bus:?}, file {} bytes, {n} PCM bytes finalized before reconnect",
+            bytes.len()
+        );
         let mute = round % 2 == 0;
         e.send(EngineCommand::SetMute { target, mute });
         std::thread::sleep(Duration::from_millis(1200)); // at least one failed attempt
         daemon.start();
         e.wait("the mixer to come back", |s| all_online(s) && s.strips[0].mute == mute);
+        assert!(e.state.recording.is_none()); assert_eq!(std::fs::metadata(&output).unwrap().len(), bytes.len() as u64);
         assert!(e.state.strips[0].solo, "the running mixer was replaced by the saved one");
         assert!(e.state.take_default_output);
 
@@ -1366,7 +1420,7 @@ fn voice_switch_is_local_to_the_mic_and_never_falls_back() {
     use lm_protocol::{DenoiseParams, EngineCommand, Target};
     clear_config();
     let mut rig = Rig::new();
-    rig.tone("external.mic", 1000.0, 0.1);
+    rig.source("external.mic", 1000.0, 0.1);
     rig.settle(250);
     let mut mic = strip(1);
     mic.kind = StripKind::Hardware;
@@ -1395,8 +1449,8 @@ fn voice_switch_is_local_to_the_mic_and_never_falls_back() {
     e.send(EngineCommand::SetDenoiseParams { strip: 1, params: voice });
     e.wait("voice preference", |s| s.strips[0].denoise == voice);
     rig.settle(600);
-    if provider_absent() {
-        assert!(e.state.blocked_mics.contains_key(&1), "must exercise the missing-provider path");
+    if let Some(expected) = expected_provider_error() {
+        assert_eq!(e.state.blocked_mics[&1], expected);
     }
     if e.state.blocked_mics.contains_key(&1) {
         assert!(std::env::var_os("LM_TEST_RNNOISE").is_none(), "expected the test provider");
@@ -1517,7 +1571,7 @@ fn voice_switch_never_connects_either_old_dry_output_to_the_new_bus() {
     let mut mics = vec![strip(1), strip(2)];
     for mic in &mut mics {
         let name = format!("external.mic{}", mic.id);
-        rig.tone(&name, 550., 0.1);
+        rig.source(&name, 550., 0.1);
         mic.kind = StripKind::Hardware;
         mic.hw_key = Some(name);
     }
@@ -1570,8 +1624,9 @@ fn voice_switch_never_connects_either_old_dry_output_to_the_new_bus() {
         for mic in &p.strips {
             assert_eq!(rig.link_count(&mic.out_node(), &bus.in_node()), 2);
         }
-    } else if provider_absent() {
+    } else if let Some(expected) = expected_provider_error() {
         assert_eq!(e.state.blocked_mics.len(), 2);
+        assert!(e.state.blocked_mics.values().all(|m| m == expected));
         e.send(EngineCommand::LoadProfile {
             name: "Also voice".into(),
         });
@@ -1579,15 +1634,23 @@ fn voice_switch_never_connects_either_old_dry_output_to_the_new_bus() {
             s.profile_name == "Also voice"
         });
         assert_eq!(e.state.blocked_mics.len(), 2);
+        assert!(e.state.blocked_mics.values().all(|m| m == expected));
         assert!(e.state.strips.iter().all(|s| !s.online));
     }
     e.stop();
     clear_config();
 }
 
-fn provider_absent() -> bool {
-    std::env::var_os("LINUXMEETER_RNNOISE_DIR")
-        .is_some_and(|dir| !std::path::Path::new(&dir).exists())
+fn expected_provider_error() -> Option<&'static str> {
+    if std::env::var_os("LM_TEST_BROKEN_RNNOISE").is_some() {
+        assert!(std::env::var_os("LM_TEST_RNNOISE").is_none());
+        return Some("Voice filter failed to load");
+    }
+    let dir = std::env::var_os("LINUXMEETER_RNNOISE_DIR")?;
+    (!std::path::Path::new(&dir)
+        .join("librnnoise_ladspa.so")
+        .is_file())
+    .then_some("RNNoise LADSPA plug-in missing")
 }
 
 #[test]
@@ -1596,7 +1659,7 @@ fn voice_switch_malformed_settings_block_only_the_affected_mic_at_startup() {
     use lm_protocol::{DenoiseParams, EngineCommand};
     let dir = clear_config();
     let mut rig = Rig::new();
-    rig.tone("external.mic", 550., 0.1);
+    rig.source("external.mic", 550., 0.1);
     rig.settle(250);
     let mut mic = strip(1);
     mic.kind = StripKind::Hardware;
@@ -1636,8 +1699,8 @@ fn voice_switch_malformed_settings_block_only_the_affected_mic_at_startup() {
     });
     e.wait("explicit repair", |s| !s.strips[0].denoise.invalid);
     assert!(e.state.strips[0].denoise.enabled);
-    if provider_absent() {
-        assert!(e.state.blocked_mics[&1].contains("missing"));
+    if let Some(expected) = expected_provider_error() {
+        assert_eq!(e.state.blocked_mics[&1], expected);
     } else if std::env::var_os("LM_TEST_RNNOISE").is_some() {
         e.wait("repaired filter", |s| s.strips[0].online);
     }
@@ -1653,8 +1716,8 @@ fn separate_voice_chat_and_clips() {
     let mut rig = Rig::new();
     let mut inputs = [strip(1), strip(2), strip(3), strip(4)];
     let sources = [
-        "lm.test.firstmic",
-        "lm.test.secondmic",
+        "test.firstmic",
+        "test.secondmic",
         "lm.test.chat",
         "lm.test.clips",
     ];
@@ -1672,7 +1735,11 @@ fn separate_voice_chat_and_clips() {
         b.label = format!("{:?}", b.id);
     }
     for (i, s) in inputs.iter_mut().enumerate() {
-        rig.tone(sources[i], [330., 550., 770., 990.][i], 0.1);
+        if i < 2 {
+            rig.source(sources[i], [330., 550.][i], 0.1);
+        } else {
+            rig.tone(sources[i], [770., 990.][i - 2], 0.1);
+        }
         s.label = sources[i].to_string();
         s.mute = true;
         if i < 2 {
@@ -1895,7 +1962,7 @@ fn studio_rig() -> (Rig, RunningEngine, BusState, BusState) {
     b.id = BusId::B1;
     b.target_hw_key = None;
     b.label = "Voice".into();
-    rig.tone("test.studio", 1000., 0.1);
+    rig.source("test.studio", 1000., 0.1);
     rig.settle(250);
     let mut input = strip(1);
     input.kind = StripKind::Hardware;
@@ -2251,7 +2318,7 @@ fn studio_delay_deesser_and_summed_recording() {
     assert!(e.state.strips[0].online);
     let low = rig.measure(&tap, 400)[0];
     assert!((low + 20.).abs() < 2., "low tone {low}");
-    rig.tone("test.hiss", 8400., 0.1);
+    rig.source("test.hiss", 8400., 0.1);
     rig.settle(300);
     e.send(EngineCommand::SetStripDevice {
         strip: 1,
@@ -2343,6 +2410,285 @@ fn studio_delay_deesser_and_summed_recording() {
         (2850..3600).contains(&peak),
         "expected normalized coherent sum, peak {peak}"
     );
+    e.stop();
+    clear_config();
+}
+
+#[test]
+#[ignore = "private test server only"]
+fn duplicate_mic_ids_never_link_or_override_mute() {
+    use lm_engine::persist;
+    use lm_protocol::{BusId, EngineCommand};
+
+    let dir = clear_config();
+    let mut rig = Rig::new();
+    rig.source("test.first", 330., 0.1);
+    rig.source("test.second", 550., 0.1);
+    rig.settle(300);
+    let mut b = bus_a1();
+    b.id = BusId::B2;
+    b.target_hw_key = None;
+    let mut first = strip(8);
+    first.kind = StripKind::Hardware;
+    first.hw_key = Some("test.first".into());
+    first.mute = true;
+    let mut second = first.clone();
+    second.hw_key = Some("test.second".into());
+    second.mute = false;
+    second.denoise.enabled = true;
+    second.routes.insert(b.id, true);
+    let mut p = persist::Profile {
+        studio: Default::default(),
+        apps: Default::default(),
+        volume_device: None,
+        take_default_output: false,
+        strips: vec![first.clone(), second],
+        buses: vec![b.clone()],
+    };
+    let text = persist::profile_toml(&p).unwrap();
+    assert!(persist::save_profile_text("Bad", &text).is_err());
+    let file = dir.join("profiles/Bad.toml");
+    std::fs::write(&file, &text).unwrap();
+    persist::save_config(&persist::Config {
+        last_profile: "Bad".into(),
+    })
+    .unwrap();
+    // Keep one legitimate mic in the fallback. Recovery must mute it.
+    p.strips = vec![strip(1)];
+    p.strips[0].kind = StripKind::Hardware;
+    p.strips[0].hw_key = Some("test.first".into());
+    p.strips[0].routes.insert(b.id, true);
+    persist::save_profile("Default", &p).unwrap();
+
+    let mut e = RunningEngine::start();
+    let mic = rig.tap("protected", &b.tap_node());
+    rig.settle(900);
+    e.snapshot();
+    assert_eq!(e.state.profile_name, "Default");
+    assert!(e.state.strips[0].mute && e.state.strips[0].online);
+    assert_eq!(
+        std::fs::read_to_string(file.with_extension("toml.damaged")).unwrap(),
+        text
+    );
+    std::fs::write(&file, &text).unwrap();
+    assert!(e.studio(Studio::Exact { name: "Bad".into() }).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    e.send(EngineCommand::LoadProfile { name: "Bad".into() });
+    e.snapshot();
+    assert_eq!(e.state.profile_name, "Default");
+    assert!(!file.exists());
+    e.studio(Studio::Arm { strip: 1, on: true }).unwrap();
+    e.studio(Studio::SavePad {
+        name: "Quiet".into(),
+    })
+    .unwrap();
+    e.studio(Studio::Press { token: 1 }).unwrap();
+    assert!(rig.measure(&mic, 280)[0] < -70.);
+    e.studio(Studio::RunPad {
+        name: "Quiet".into(),
+    })
+    .unwrap();
+    assert!(e.state.strips[0].mute && !e.state.studio.transmitting);
+    assert!(rig.measure(&mic, 300)[0] < -70.);
+    assert!(!rig
+        .state
+        .borrow()
+        .seen_routes
+        .iter()
+        .any(|(from, to)| from == "test.second"
+            || to == &first.control_node()
+            || from == &first.out_node()));
+    e.stop();
+    clear_config();
+}
+
+#[test]
+#[ignore = "private test server only"]
+fn capture_requires_a_live_source_even_after_name_reuse() {
+    let (mut rig, mut e, _, b) = studio_rig();
+    let key = "test.studio";
+    let cap = e.state.strips[0].control_node();
+    assert_eq!(rig.link_count(key, &cap), 2);
+    rig.tones.clear();
+    rig.settle(350);
+    rig.state.borrow_mut().seen_routes.clear();
+    let sink = sink_with_ports(&rig, key, "FL,FR", true);
+    rig.settle(500);
+    e.snapshot();
+    assert!(!e.state.strips[0].online);
+    {
+        let state = rig.state.borrow();
+        let node = state.model.node_by_name(key).unwrap();
+        assert_eq!(node.media_class, "Audio/Sink");
+        assert!(!state
+            .model
+            .node_ports(node.id, PortDirection::Out)
+            .is_empty());
+        assert!(!state.seen_routes.iter().any(|(from, _)| from == key));
+    }
+    let mic = rig.tap("invalid", &b.tap_node());
+    assert!(rig.measure(&mic, 250)[0] < -70.);
+    drop(sink);
+    rig.settle(350);
+    rig.source(key, 330., 0.1);
+    rig.settle(750);
+    e.snapshot();
+    assert!(e.state.strips[0].online);
+    assert_eq!(rig.link_count(key, &cap), 2);
+    assert!((rig.measure(&mic, 300)[0] + 20.).abs() < 1.);
+    e.stop();
+    clear_config();
+}
+
+#[test]
+#[ignore = "private test server only"]
+fn listening_stops_before_output_fallback() {
+    use lm_protocol::EngineCommand;
+    let (mut rig, mut e, a, b) = studio_rig();
+    let headset = "alsa_output.lm-switch.analog-stereo";
+    let speaker = "alsa_output.lm-switch.analog-surround-40";
+    let primary = test_sink(&rig, headset, "FL,FR");
+    let _fallback = sink_with_ports(&rig, speaker, "FL,FR", true);
+    let out = rig.tap("fallback", speaker);
+    rig.settle(350);
+    e.send(EngineCommand::SetBusTarget {
+        bus: a.id,
+        hw_key: headset.into(),
+        channels: None,
+    });
+    rig.settle(900);
+    e.snapshot();
+    assert_eq!(rig.link_count(&a.tap_node(), headset), 2);
+    e.studio(Studio::Listen {
+        source: b.id,
+        output: a.id,
+    })
+    .unwrap();
+    let audition = rig.tap("audition", &a.tap_node());
+    rig.settle(500);
+    assert!((rig.measure(&audition, 300)[0] + 32.).abs() < 1.);
+    out.drain();
+    drop(primary);
+    rig.settle(750);
+    e.snapshot();
+    assert!(!e.state.studio.sessions.contains_key("listen"));
+    assert_eq!(rig.link_count(&a.tap_node(), speaker), 0);
+    assert!(!rig
+        .state
+        .borrow()
+        .seen_routes
+        .contains(&(a.tap_node(), speaker.into())));
+    assert!(
+        out.drain()[0] < -70.,
+        "audition reached the replacement output"
+    );
+    // Positive control for the monitor tap after an explicit device change.
+    e.send(EngineCommand::SetBusTarget {
+        bus: a.id,
+        hw_key: speaker.into(),
+        channels: None,
+    });
+    rig.settle(800);
+    assert_eq!(rig.link_count(&a.tap_node(), speaker), 2);
+    e.send(EngineCommand::SetRoute {
+        strip: 1,
+        bus: a.id,
+        on: true,
+    });
+    rig.settle(500);
+    assert!((rig.measure(&out, 300)[0] + 20.).abs() < 1.);
+    e.stop();
+    clear_config();
+}
+
+#[test]
+#[ignore = "private test daemon only"]
+fn shared_returns_are_withdrawn() {
+    use lm_protocol::{studio::Effect, EngineCommand as Cmd, Target};
+    let (mut rig, mut e, a, b) = studio_rig();
+    let headset = rig.tap("headset", &a.tap_node());
+    let mic = rig.tap("mic", &b.tap_node());
+    rig.settle(400);
+    for (effect, key) in [(Effect::Echo, "echo"), (Effect::Room, "room")] {
+        let start = |e: &mut RunningEngine, outputs| {
+            let action = Studio::Return {
+                effect,
+                inputs: vec![1],
+                outputs,
+                level: -6,
+            };
+            if effect == Effect::Room {
+                e.local(Local::Room {
+                    action,
+                    file: lm_engine::studio_audio::room().unwrap(),
+                })
+            } else {
+                e.studio(action)
+            }
+        };
+        assert!(start(&mut e, vec![b.id, a.id]).is_err());
+        assert!(!e.state.studio.sessions.contains_key(key));
+        for case in ["route", "mute", "solo", "talk"] {
+            start(&mut e, vec![b.id]).unwrap();
+            rig.settle(850);
+            let wet = rig.measure(&mic, 150)[0];
+            assert!((wet + 20.).abs() > 0.2 && wet > -50.);
+            assert!(rig.measure(&headset, 120)[0] < -70.);
+            match case {
+                "route" => e.send(Cmd::SetRoute {
+                    strip: 1,
+                    bus: b.id,
+                    on: false,
+                }),
+                "mute" => e.send(Cmd::SetMute {
+                    target: Target::Strip { strip: 1 },
+                    mute: true,
+                }),
+                "solo" => e.send(Cmd::SetSolo {
+                    strip: 1,
+                    solo: true,
+                }),
+                _ => e.studio(Studio::Arm { strip: 1, on: true }).unwrap(),
+            }
+            rig.settle(150);
+            e.snapshot();
+            assert!(!e.state.studio.sessions.contains_key(key));
+            let after = rig.measure(&mic, 350)[0];
+            let excluded = rig.measure(&headset, 130)[0];
+            assert!(excluded < -70.);
+            if case == "solo" {
+                assert!((after + 20.).abs() < 0.5);
+            } else {
+                assert!(after < -70.);
+            }
+            eprintln!(
+                "{key} {case}: before {wet:.2}, after {after:.2}, excluded {excluded:.2} dBFS"
+            );
+            if case == "talk" {
+                assert!(start(&mut e, vec![b.id]).is_err());
+                e.studio(Studio::Arm {
+                    strip: 1,
+                    on: false,
+                })
+                .unwrap();
+            }
+            e.send(Cmd::SetRoute {
+                strip: 1,
+                bus: b.id,
+                on: true,
+            });
+            e.send(Cmd::SetMute {
+                target: Target::Strip { strip: 1 },
+                mute: false,
+            });
+            e.send(Cmd::SetSolo {
+                strip: 1,
+                solo: false,
+            });
+            rig.settle(250);
+            e.snapshot();
+        }
+    }
     e.stop();
     clear_config();
 }

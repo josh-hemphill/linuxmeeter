@@ -23,8 +23,30 @@ pub struct Profile {
     /// (node.name); None = the desktop's default device, as usual.
     #[serde(default)]
     pub volume_device: Option<String>,
+    #[serde(deserialize_with = "read_strips")]
     pub strips: Vec<StripState>,
+    #[serde(deserialize_with = "read_buses")]
     pub buses: Vec<BusState>,
+}
+
+// Module, link and mute ownership is keyed by ID. Reject ambiguous layouts
+// at deserialization, before startup, preview, a profile switch or backup restore.
+fn read_strips<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<StripState>, D::Error> {
+    let strips = Vec::<StripState>::deserialize(d)?;
+    let mut seen = std::collections::HashSet::new();
+    if strips.iter().any(|s| !seen.insert(s.id)) {
+        return Err(serde::de::Error::custom("duplicate strip ID"));
+    }
+    Ok(strips)
+}
+
+fn read_buses<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<BusState>, D::Error> {
+    let buses = Vec::<BusState>::deserialize(d)?;
+    let mut seen = std::collections::HashSet::new();
+    if buses.iter().any(|b| !seen.insert(b.id)) {
+        return Err(serde::de::Error::custom("duplicate bus ID"));
+    }
+    Ok(buses)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -307,6 +329,20 @@ mod tests {
                 eq: EqParams::default(),
             }],
         }
+    }
+
+    #[test]
+    fn ambiguous_strip_and_bus_ids_fail_before_sanitizing() {
+        let mut p = profile(vec![
+            strip(7, StripKind::Hardware),
+            strip(7, StripKind::Virtual),
+        ]);
+        let err = toml::from_str::<Profile>(&profile_toml(&p).unwrap()).unwrap_err();
+        assert!(err.message().contains("duplicate strip ID"));
+        p.strips.pop();
+        p.buses.push(p.buses[0].clone());
+        let err = toml::from_str::<Profile>(&profile_toml(&p).unwrap()).unwrap_err();
+        assert!(err.message().contains("duplicate bus ID"));
     }
 
     #[test]

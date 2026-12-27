@@ -71,6 +71,16 @@ fn selectable_device(node: &NodeInfo) -> bool {
     }
 }
 
+// Recheck the live identity for stored choices and after any hotplug.
+// A sink may expose output ports too. Never interpret those as a microphone.
+fn available_source(model: &GraphModel, name: &str) -> bool {
+    let mut nodes = model.nodes.values().filter(|n| n.name == name);
+    nodes
+        .next()
+        .is_some_and(|n| n.media_class == "Audio/Source" && selectable_device(n))
+        && nodes.next().is_none()
+}
+
 fn stream_key(n: &NodeInfo) -> Option<StreamKey> {
     (n.media_class.starts_with("Stream/") && !n.name.starts_with("lm."))
         .then(|| (n.media_class.clone(), n.app.clone(), n.name.clone()))
@@ -360,7 +370,7 @@ impl Engine {
                     s.online = s
                         .hw_key
                         .as_deref()
-                        .is_some_and(|k| self.model.nodes.values().any(|n| n.name == k));
+                        .is_some_and(|k| available_source(&self.model, k));
                 }
             }
             self.finish_build();
@@ -748,6 +758,7 @@ impl Engine {
         }
         self.links = LinkManager::default(); // dropping held proxies removes our links
         self.bus_outputs.clear();
+        self.studio.pinned.clear();
         self.strip_taps.clear();
         self.bus_taps.clear();
         self.pre_strip_taps.clear();
@@ -785,7 +796,7 @@ impl Engine {
                 s.online = s
                     .hw_key
                     .as_deref()
-                    .is_some_and(|k| self.model.node_by_name(k).is_some());
+                    .is_some_and(|k| available_source(&self.model, k));
             }
         }
         if !same_layout {
@@ -889,6 +900,11 @@ impl Engine {
                 }
                 self.apply_profile(name, p)
             }
+            None if crate::persist::quarantined(&name) => {
+                self.app.studio.exact = preview;
+                self.app.studio.notice = Some(format!("Could not load damaged profile {name}"));
+                self.send_state();
+            }
             None => {
                 // Unknown name: start it as a copy of what is running.
                 self.app.profile_name = name;
@@ -967,14 +983,19 @@ impl Engine {
                         .map(String::from)
                         .or_else(|| self.default_source.clone())
                 });
-                let Some(pick) = pick else {
+                let Some(pick) = pick.filter(|key| available_source(&self.model, key)) else {
                     tracing::warn!("no audio input to capture; hardware strip not added");
                     return;
                 };
                 Some(pick)
             }
         };
-        let id = self.app.strips.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+        let highest = self.app.strips.iter().map(|s| s.id).max().unwrap_or(0);
+        let id = highest.checked_add(1).unwrap_or_else(|| {
+            (1..)
+                .find(|id| self.app.strips.iter().all(|s| s.id != *id))
+                .unwrap()
+        });
         let label = self.unique_label(match kind {
             StripKind::Hardware => "Mic",
             StripKind::Virtual => "Virtual",
@@ -1112,6 +1133,7 @@ impl Engine {
             return;
         };
         let b = self.app.buses.remove(at);
+        self.studio.pinned.remove(&id);
         self.app.studio.settings.delays.remove(&id);
         self.app.studio.settings.pads.clear();
         for s in &mut self.app.strips {
@@ -1141,7 +1163,7 @@ impl Engine {
                 StripKind::Hardware => {
                     s.hw_key
                         .as_deref()
-                        .is_some_and(|k| Self::safe_input(k) && self.model.node_by_name(k).is_some())
+                        .is_some_and(|k| available_source(&self.model, k))
                         && self.nodes.contains_key(&s.control_node())
                         && self.strip_modules.get(&s.id).is_some_and(LoadedModule::is_alive)
                         && self.model.node_by_name(&s.control_node()).is_some()
@@ -1163,14 +1185,6 @@ impl Engine {
             }
         }
         changed
-    }
-
-    fn safe_input(key: &str) -> bool {
-        !key.is_empty()
-            && !key.ends_with(".monitor")
-            && !["lm.bus.", "lm.strip.", "lm.session."]
-                .iter()
-                .any(|p| key.starts_with(p))
     }
 
     fn capture_ready(&self, s: &StripState) -> bool {
@@ -1217,7 +1231,7 @@ impl Engine {
                 // A hardware strip's pre-tap meters the device channels the
                 // strip actually captures.
                 StripKind::Hardware => {
-                    s.hw_key.clone().filter(|k| Self::safe_input(k)).map(|k| (k, s.channels.map(|c| (c[0], c[1]))))
+                    s.hw_key.clone().filter(|k| available_source(&self.model, k)).map(|k| (k, s.channels.map(|c| (c[0], c[1]))))
                 }
             };
             if let Some((source, pair)) = source {
@@ -1291,7 +1305,7 @@ impl Engine {
             let Some(target) = &b.target_hw_key else { continue };
             let pcm = self.pcm_seen.get(target).copied().or_else(|| pcm_device_from_name(target));
             if !b.id.is_hardware() { continue; }
-            let sink = if self.app.studio.exact {
+            let sink = if self.app.studio.exact || self.studio.pinned.contains(&b.id) {
                 sinks
                     .iter()
                     .any(|(n, _)| *n == target)
@@ -1342,7 +1356,7 @@ impl Engine {
             .collect();
         for id in dead_strips {
             let ready = self.app.strips.iter().find(|s| s.id == id).is_some_and(|s| {
-                s.hw_key.as_deref().is_none_or(|k| self.model.node_by_name(k).is_some())
+                s.hw_key.as_deref().is_none_or(|k| available_source(&self.model, k))
             });
             if ready {
                 tracing::info!("strip {id}: module was gone, reloading");
@@ -1779,7 +1793,7 @@ impl Engine {
                 self.dirty = true;
             }
             EngineCommand::SetStripDevice { strip, hw_key, channels } => {
-                if !Self::safe_input(&hw_key) { return; }
+                if !available_source(&self.model, &hw_key) { return; }
                 self.reset_studio();
                 if let Some(s) = self.app.strips.iter_mut().find(|s| s.id == strip) {
                     if s.kind != StripKind::Hardware {
@@ -1808,6 +1822,9 @@ impl Engine {
                         return; // B buses are virtual sources; no target to set
                     }
                     let same_device = b.target_hw_key.as_deref() == Some(hw_key.as_str());
+                    if !same_device {
+                        self.studio.pinned.remove(&bus);
+                    }
                     b.target_hw_key = (!hw_key.is_empty()).then_some(hw_key);
                     b.channels = channels;
                     if same_device {
@@ -2339,6 +2356,14 @@ fn session(
                             e.schedule_apps();
                         }
                         e.model.nodes.insert(global.id, n);
+                        if e.built
+                            && e.app
+                                .strips
+                                .iter()
+                                .any(|s| s.hw_key.as_ref() == Some(&name))
+                        {
+                            e.sync_input_routes();
+                        }
                         e.retarget_streams(&name, serial);
                         e.restore_streams();
                         if e.wanted_controls.contains(&name) {
@@ -2467,6 +2492,14 @@ fn session(
                     let Engine { links, model, .. } = &mut *e;
                     links.prune_dead(model);
                 }
+                // Remove audition and capture routes before same-card fallback
+                // or a different node reusing this name can receive audio.
+                if let Some(name) = removed_name.as_ref() {
+                    e.studio_lost(name);
+                    if e.built && e.app.strips.iter().any(|s| s.hw_key.as_ref() == Some(name)) {
+                        e.sync_input_routes();
+                    }
+                }
                 // A reloaded node's replacement can finish arriving before the
                 // old one is gone; reconcile now that the name is unambiguous.
                 if e.built {
@@ -2476,7 +2509,6 @@ fn session(
                     e.send_state();
                 }
                 if let Some(name) = removed_name {
-                    e.studio_lost(&name);
                     if e.recording.as_ref().is_some_and(|r| r.source == name)
                         || e.app.buses.iter().any(|b| {
                             e.app.studio.recording_buses.contains(&b.id) && b.tap_node() == name
