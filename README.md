@@ -42,6 +42,10 @@ Both pull in what they need (PipeWire, WirePlumber, `lsp-plugins-lv2`,
 WebKitGTK 4.1, GTK 3, the Ayatana tray library). Other distributions: build
 from source (below).
 
+## Voice and routing development branch
+
+See [Voice, routing and recording](docs/voice-and-routing.md) for optional RNNoise setup, app assignments, stereo controls, bus EQ, local WAV capture and profile compatibility. Back up existing profiles before trying the branch.
+
 ## Features
 
 ### Mixer
@@ -70,11 +74,9 @@ from source (below).
   LV2 plugins inside PipeWire filter-chains; a limiter on every bus
 - **EQ with up to 12 points** — double-click the curve to add one, double-click
   a point (or ×) to remove it, click its name to switch between peak, low/high
-  shelf, low cut and high cut; drag for frequency and gain, mouse wheel for Q.
+  shelf, low cut, high cut, notch and band-pass. Drag for frequency and gain. Use the mouse wheel for Q.
   *COPY TO…* gives another strip (or all of them) the same EQ
-- **Output EQ for your speakers and headphones** — every hardware bus (A1–A4)
-  has its own EQ to correct how that device sounds to you; the virtual
-  microphones (what OBS or Discord get) are not affected
+- **Bus EQ** applies independently to hardware outputs and virtual microphones before limiting. A speaker correction affects only its own A bus.
 
   ![Output EQ](docs/screenshot-output-eq.png)
 
