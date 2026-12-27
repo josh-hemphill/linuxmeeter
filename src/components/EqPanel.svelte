@@ -35,7 +35,8 @@
     notch: "NOTCH",
     band_pass: "BAND PASS",
   };
-  const KINDS: EqBandKind[] = ["low_cut", "low_shelf", "peak", "high_shelf", "high_cut", "notch", "band_pass"];
+  import { EQ_KINDS as KINDS } from "../lib/eqPreset";
+  import EqPreset from "./EqPreset.svelte";
   let full = $derived(cur.bands.length >= MAX_EQ_BANDS);
 
   function bandY(b: EqBand): number {
@@ -335,6 +336,7 @@
       title="Drag a point: frequency/gain · wheel: Q · double-click empty space: add a point · double-click a point: remove it"
     ></canvas>
 
+    <EqPreset eq={cur} apply={(next) => { selected = 0; setEq(next); }} />
     <div class="bands">
       {#each cur.bands as b, i}
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
