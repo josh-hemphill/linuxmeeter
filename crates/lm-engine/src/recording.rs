@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use crate::meter::MeterTap;
 use pipewire::core::CoreRc;
 
-const RATE: u32 = 48_000;
+pub(crate) const RATE: u32 = 48_000;
 const FRAMES: usize = 65536;
 const MAX_DATA: u32 = (u32::MAX - 36) & !3;
 
@@ -36,27 +36,28 @@ impl Queue {
         }
     }
 
+    pub(crate) fn fail(&self) {
+        self.failed.store(true, Release);
+    }
+
     pub(crate) fn push(&self, samples: &[f32], channels: usize, rate: u32) {
         if self.failed.load(Relaxed) || self.stop.load(Relaxed) {
             return;
         }
         let start = self.written.load(Relaxed);
         let used = start.wrapping_sub(self.read.load(Acquire));
-        if channels != 2
-            || rate != RATE
-            || samples.len() % 2 != 0
-            || samples.len() / 2 > FRAMES - used
-        {
-            self.failed.store(true, Release);
+        let (frames, tail) = samples.as_chunks::<2>();
+        if channels != 2 || rate != RATE || !tail.is_empty() || frames.len() > FRAMES - used {
+            self.fail();
             return;
         }
         let pcm = |s: f32| (s * 32768.0) as i16 as u16 as u32;
-        for (i, pair) in samples.chunks_exact(2).enumerate() {
+        for (i, pair) in frames.iter().enumerate() {
             self.frames[start.wrapping_add(i) % FRAMES]
                 .store(pcm(pair[0]) | (pcm(pair[1]) << 16), Relaxed);
         }
         self.written
-            .store(start.wrapping_add(samples.len() / 2), Release);
+            .store(start.wrapping_add(frames.len()), Release);
     }
 
     fn drain(&self, bytes: &mut Vec<u8>) {
@@ -95,6 +96,12 @@ fn write_wav(path: PathBuf, queue: Arc<Queue>) -> io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(path)?;
+    let result = drain_wav(&mut file, &queue, MAX_DATA);
+    file.sync_data()?;
+    result
+}
+
+fn drain_wav(file: &mut (impl Write + Seek), queue: &Queue, limit: u32) -> io::Result<()> {
     let mut n = 0u32;
     let mut bytes = Vec::with_capacity(FRAMES * 4);
     let mut last = Instant::now();
@@ -103,7 +110,7 @@ fn write_wav(path: PathBuf, queue: Arc<Queue>) -> io::Result<()> {
         let stopped = queue.stop.load(Acquire);
         queue.drain(&mut bytes);
         if !bytes.is_empty() {
-            if bytes.len() as u32 > MAX_DATA - n {
+            if bytes.len() as u32 > limit - n {
                 break Err(io::Error::other("WAV size limit reached"));
             }
             if let Err(e) = file.write_all(&bytes) {
@@ -128,7 +135,6 @@ fn write_wav(path: PathBuf, queue: Arc<Queue>) -> io::Result<()> {
     };
     file.seek(SeekFrom::Start(0))?;
     file.write_all(&header(n))?;
-    file.sync_data()?;
     result
 }
 
@@ -197,6 +203,44 @@ mod tests {
         assert_eq!(bytes, [0, 128, 255, 127, 0, 0, 0, 64]);
         q.push(&vec![0.0; 2 * FRAMES + 2], 2, RATE);
         assert!(q.failed.load(Acquire));
+    }
+
+    #[test]
+    fn bad_input_after_valid_audio_cannot_be_saved_as_a_success() {
+        for (channels, rate, count) in [(1, RATE, 2), (2, 44_100, 2), (2, RATE, 1), (2, RATE, 0)] {
+            let queue = Queue::new();
+            queue.push(&[0.1, 0.2], 2, RATE);
+            if count == 0 {
+                queue.fail();
+            } else {
+                queue.push(&[0.1, 0.2][..count], channels, rate);
+            }
+            queue.stop.store(true, Release);
+            let mut out = io::Cursor::new(Vec::new());
+            assert!(drain_wav(&mut out, &queue, MAX_DATA).is_err());
+            assert_eq!(&out.get_ref()[40..44], &4u32.to_le_bytes());
+        }
+    }
+
+    #[test]
+    fn riff_limit_and_short_writes_do_not_claim_unwritten_frames() {
+        let queue = Queue::new();
+        queue.push(&[0.5; 4], 2, RATE);
+        queue.stop.store(true, Release);
+        let mut out = io::Cursor::new(Vec::new());
+        let error = drain_wav(&mut out, &queue, 4).unwrap_err();
+        assert!(error.to_string().contains("limit"));
+        assert_eq!(out.into_inner(), header(0));
+        let queue = Queue::new();
+        queue.push(&[0.5; 4], 2, RATE);
+        queue.stop.store(true, Release);
+        let mut short = [0u8; 46];
+        let mut file = io::Cursor::new(&mut short[..]);
+        assert_eq!(
+            drain_wav(&mut file, &queue, MAX_DATA).unwrap_err().kind(),
+            io::ErrorKind::WriteZero
+        );
+        assert_eq!(short[..44], header(0));
     }
 
     #[test]

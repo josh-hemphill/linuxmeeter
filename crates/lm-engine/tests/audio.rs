@@ -1440,7 +1440,10 @@ fn recording_uses_only_the_selected_bus_and_finishes_on_profile_switch() {
     assert_eq!(rig.link_count(&bus_a1().tap_node(), "lm.meter.record"), 2);
     assert_eq!(rig.link_count(&input.out_node(), "lm.meter.record"), 0);
     e.send(EngineCommand::LoadProfile { name: "Other".into() });
-    e.wait("WAV closed", |s| s.recording.is_none() && s.recording_message.as_deref() == Some("WAV saved"));
+    e.wait("WAV closed", |s| {
+        s.recording.is_none() && s.recording_message.as_deref() != Some("Finishing WAV…")
+    });
+    assert_eq!(e.state.recording_message.as_deref(), Some("WAV saved"));
     rig.settle(300);
     assert_eq!(rig.link_count(&bus_a1().tap_node(), "lm.meter.record"), 0);
     let bytes = std::fs::read(path).unwrap();
