@@ -1065,7 +1065,9 @@ impl Engine {
         let strip = self.app.strips.remove(at);
         self.app.studio.settings.talk.retain(|&i| i != id);
         self.app.studio.settings.deess.retain(|&i| i != id);
-        self.app.studio.settings.pads.clear();
+        for pad in &mut self.app.studio.settings.pads {
+            pad.retired |= pad.inputs.iter().any(|input| input.id == id);
+        }
         self.app.blocked_mics.remove(&id);
         self.app_rules.retain(|name, dest| {
             if *dest != id { return true }
@@ -1135,7 +1137,9 @@ impl Engine {
         let b = self.app.buses.remove(at);
         self.studio.pinned.remove(&id);
         self.app.studio.settings.delays.remove(&id);
-        self.app.studio.settings.pads.clear();
+        for pad in &mut self.app.studio.settings.pads {
+            pad.retired |= pad.buses.contains(&id);
+        }
         for s in &mut self.app.strips {
             s.routes.remove(&id);
         }

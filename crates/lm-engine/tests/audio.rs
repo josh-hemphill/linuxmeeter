@@ -2753,3 +2753,30 @@ fn duplicate_sessions_and_hidden_window_do_not_leave_routes() {
     e.stop();
     clear_config();
 }
+
+#[test]
+#[ignore = "private test daemon only"]
+fn removed_channel_retires_pads_even_when_its_id_returns() {
+    use lm_protocol::EngineCommand;
+    let (rig, mut e, _, b) = studio_rig();
+    let name = String::from("Old mix");
+    e.studio(Studio::SavePad { name: name.clone() }).unwrap();
+    e.send(EngineCommand::RemoveBus { bus: b.id });
+    e.send(EngineCommand::AddBus { hardware: false });
+    rig.settle(800);
+    e.snapshot();
+    assert!(e.state.buses.iter().any(|bus| bus.id == b.id));
+    assert!(e.state.studio.settings.pads[0].retired);
+    assert!(e.studio(Studio::RunPad { name: name.clone() }).is_err());
+    assert!(
+        lm_engine::persist::load_profile("Default")
+            .unwrap()
+            .studio
+            .pads[0]
+            .retired
+    );
+    e.studio(Studio::DeletePad { name }).unwrap();
+    assert!(e.state.studio.settings.pads.is_empty());
+    e.stop();
+    clear_config();
+}

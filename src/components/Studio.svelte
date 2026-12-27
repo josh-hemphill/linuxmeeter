@@ -154,11 +154,12 @@
           <button disabled={!padName.trim()} onclick={async () => { if (await run({op:"savePad",name:padName.trim()})) padName=""; }}>Capture pad</button>
         </div>
         {#each settings?.pads ?? [] as p}
-          <details><summary>{p.name}</summary>
+          <details><summary>{p.name}{p.retired ? " · channel removed" : ""}</summary>
+            {#if p.retired}<p>This pad is kept for reference. Capture a new pad to use the current layout.</p>{/if}
             {#each p.inputs as input}
               <p>{input.label} → {input.routes.join(", ") || "off"} · {input.gain.toFixed(1)} dB {input.mute ? "· mute" : ""} {input.solo ? "· solo" : ""}</p>
             {/each}
-            <div class="row"><button onclick={() => run({op:"runPad",name:p.name})}>Recall {p.name}</button>
+            <div class="row"><button disabled={p.retired} onclick={() => run({op:"runPad",name:p.name})}>Recall {p.name}</button>
               <button onclick={() => run({op:"deletePad",name:p.name})}>Remove pad</button></div>
           </details>
         {/each}

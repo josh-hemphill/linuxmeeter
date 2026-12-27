@@ -14,6 +14,9 @@ pub struct Settings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pad {
     pub name: String,
+    /// Retain the mix for inspection, but never recall it onto a reused ID.
+    #[serde(default)]
+    pub retired: bool,
     pub inputs: Vec<Input>,
     pub buses: Vec<BusId>,
 }

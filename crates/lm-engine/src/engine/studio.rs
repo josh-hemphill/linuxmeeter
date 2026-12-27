@@ -83,6 +83,7 @@ impl Engine {
     fn pad(&self, name: String) -> Pad {
         Pad {
             name,
+            retired: false,
             buses: self.app.buses.iter().map(|b| b.id).collect(),
             inputs: self
                 .app
@@ -118,7 +119,8 @@ impl Engine {
             .ok_or("Unknown pad")?
             .clone();
         let buses: Vec<_> = self.app.buses.iter().map(|b| b.id).collect();
-        if pad.buses != buses
+        if pad.retired
+            || pad.buses != buses
             || pad.inputs.len() != self.app.strips.len()
             || pad.inputs.iter().zip(&self.app.strips).any(|(i, s)| {
                 i.id != s.id

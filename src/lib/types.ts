@@ -161,7 +161,7 @@ export type MeterKey = `s:${number}` | `b:${BusId}` | `sp:${number}` | `bp:${Bus
 export interface StudioStatus {
   generation: number;
   settings: {
-    pads: { name: string; inputs: { id: number; label: string; routes: BusId[]; gain: number; mute: boolean; solo: boolean }[] }[];
+    pads: { name: string; retired: boolean; inputs: { id: number; label: string; routes: BusId[]; gain: number; mute: boolean; solo: boolean }[] }[];
     talk: number[];
     delays: Partial<Record<BusId, number>>;
     deess: number[];
