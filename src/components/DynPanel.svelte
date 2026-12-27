@@ -345,7 +345,7 @@
         onclick={() => mixer.setStereo(strip.id, { swap: !strip.stereo.swap })}>SWAP L/R</button>
       <label>Balance L
         <input type="range" min="-100" max="100" step="1" value={strip.stereo.balance}
-          onchange={(e) => mixer.setStereo(strip.id, { balance: e.currentTarget.valueAsNumber })} />
+          oninput={(e) => mixer.setStereo(strip.id, { balance: e.currentTarget.valueAsNumber })} />
         R</label>
       <button class="enbtn" title="Center balance" onclick={() => mixer.setStereo(strip.id, { balance: 0 })}>{strip.stereo.balance || "CENTER"}</button>
     </section>

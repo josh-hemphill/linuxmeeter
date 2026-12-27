@@ -136,4 +136,12 @@
     background: var(--bg-4);
     color: var(--text-1);
   }
+  @media (max-width: 1080px) {
+    .topbar { gap: 6px; }
+    .topbar :global(canvas), .topbar :global(.cursor) { display: none; }
+  }
+  @media (max-width: 900px) {
+    .wordmark { display: none; }
+    .toggle { padding: 0 5px; white-space: nowrap; }
+  }
 </style>

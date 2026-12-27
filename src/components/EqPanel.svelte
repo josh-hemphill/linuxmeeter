@@ -283,7 +283,7 @@
       {#if others.length}
         <select
           class="enbtn copy"
-          title={strip ? "Copy this EQ (points, voice color, on/off) to another strip" : "Copy this output EQ to another output bus"}
+          title={strip ? "Copy this EQ (points, voice color, on/off) to another strip" : "Copy this EQ to another bus of the same kind"}
           value=""
           onchange={(e) => {
             const el = e.currentTarget as HTMLSelectElement;
@@ -296,7 +296,7 @@
             <option value={o.key}>{o.label}</option>
           {/each}
           {#if others.length > 1}
-            <option value="all">{strip ? "All strips" : "All outputs"}</option>
+            <option value="all">{strip ? "All strips" : bus?.id.startsWith("B") ? "All virtual mics" : "All outputs"}</option>
           {/if}
         </select>
       {/if}
