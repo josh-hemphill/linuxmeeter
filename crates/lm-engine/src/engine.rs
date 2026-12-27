@@ -790,7 +790,6 @@ impl Engine {
     /// rebuilt.
     fn apply_profile(&mut self, name: String, mut p: crate::persist::Profile) {
         self.reset_studio();
-        let previous = std::mem::replace(&mut self.app.studio.settings, p.studio);
         self.stop_recording();
         self.install_rules(p.apps, &p.strips);
         let same_layout = p.strips.len() == self.app.strips.len()
@@ -814,6 +813,7 @@ impl Engine {
         if !same_layout {
             tracing::info!("profile {name}: different layout, rebuilding");
             self.teardown();
+            self.app.studio.settings = p.studio;
             self.app.strips = p.strips;
             self.app.buses = p.buses;
             self.app.profile_name = name;
@@ -827,6 +827,7 @@ impl Engine {
             return;
         }
 
+        let previous = &self.app.studio.settings;
         let reload_strips: Vec<StripId> = p
             .strips
             .iter()
@@ -836,9 +837,9 @@ impl Engine {
                     || new.denoise.enabled != old.denoise.enabled
                     || new.denoise.invalid != old.denoise.invalid
                     || previous.talk.contains(&old.id)
-                        != self.app.studio.settings.talk.contains(&new.id)
+                        != p.studio.talk.contains(&new.id)
                     || previous.deess.contains(&old.id)
-                        != self.app.studio.settings.deess.contains(&new.id)
+                        != p.studio.deess.contains(&new.id)
             })
             .map(|(new, _)| new.id)
             .collect();
@@ -850,7 +851,7 @@ impl Engine {
                 new.label != old.label
                     || new.target_hw_key != old.target_hw_key
                     || previous.delays.contains_key(&old.id)
-                    || self.app.studio.settings.delays.contains_key(&new.id)
+                    || p.studio.delays.contains_key(&new.id)
             })
             .map(|(new, _)| new.id)
             .collect();
@@ -863,6 +864,8 @@ impl Engine {
             }
         }
         self.sync_input_routes();
+        // Keep the old output restrictions until its routes are withdrawn.
+        self.app.studio.settings = p.studio;
         self.app.strips = p.strips;
         self.app.buses = p.buses;
         self.app.profile_name = name;
@@ -1149,6 +1152,7 @@ impl Engine {
         let b = self.app.buses.remove(at);
         self.studio.pinned.remove(&id);
         self.app.studio.settings.delays.remove(&id);
+        self.app.studio.settings.exact_outputs.retain(|&bus| bus != id);
         for pad in &mut self.app.studio.settings.pads {
             pad.retired |= pad.buses.contains(&id);
         }
@@ -1321,11 +1325,14 @@ impl Engine {
             let Some(target) = &b.target_hw_key else { continue };
             let pcm = self.pcm_seen.get(target).copied().or_else(|| pcm_device_from_name(target));
             if !b.id.is_hardware() { continue; }
-            let sink = if self.app.studio.exact || self.studio.pinned.contains(&b.id) {
-                sinks
-                    .iter()
-                    .any(|(n, _)| *n == target)
-                    .then(|| target.clone())
+            let sink = if self.app.studio.exact
+                || self.studio.pinned.contains(&b.id)
+                || self.app.studio.settings.exact_outputs.contains(&b.id)
+            {
+                // Ambiguous names must not redirect a protected output.
+                let mut matches = self.model.nodes.values().filter(|n| n.name == *target);
+                (matches.next().is_some_and(|n| n.media_class == "Audio/Sink" && !n.name.starts_with("lm."))
+                    && matches.next().is_none()).then(|| target.clone())
             } else {
                 resolve_sink(target, pcm, &sinks)
             };

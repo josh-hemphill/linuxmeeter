@@ -136,6 +136,16 @@
             onclick={() => monitor && headset && run({op:"listen",source:monitor,output:headset})}>Listen −12 dB</button>
         </div>
         <p>Use headphones. This sends the final virtual mic mix through the chosen output EQ and limiter.</p>
+        <h3>Use only the saved output</h3>
+        <p>Checked buses keep this profile’s device and wait for it if it disconnects. No automatic switch to another port on the same card.</p>
+        {#each a as bus}
+          {@const device = mixer.devices.find((d) => d.mediaClass === "Audio/Sink" && d.nodeName === bus.targetHwKey)}
+          <label>
+            <input type="checkbox" checked={settings?.exactOutputs.includes(bus.id)}
+              onchange={(e) => run({op:"exactOutput",bus:bus.id,on:e.currentTarget.checked})} />
+            {bus.id} · {bus.label} — {device?.description ?? (bus.targetHwKey ? "Device unavailable" : "Unassigned")}
+          </label>
+        {/each}
         <h3>Push to talk</h3>
         {#each mixer.strips.filter((s) => s.kind === "hardware") as s}
           <label><input type="checkbox" checked={settings?.talk.includes(s.id)} onchange={(e) => run({op:"arm",strip:s.id,on:e.currentTarget.checked})} /> {s.label} {s.mute ? "· muted" : ""}</label>

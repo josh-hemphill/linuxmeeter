@@ -163,6 +163,7 @@ export interface StudioStatus {
   settings: {
     pads: { name: string; retired: boolean; inputs: { id: number; label: string; routes: BusId[]; gain: number; mute: boolean; solo: boolean }[] }[];
     talk: number[];
+    exactOutputs: BusId[];
     delays: Partial<Record<BusId, number>>;
     deess: number[];
   };
@@ -179,6 +180,7 @@ export type StudioAction =
   | { op: "press" | "renew"; token: number }
   | { op: "release" | "stopAll" }
   | { op: "arm" | "deess"; strip: number; on: boolean }
+  | { op: "exactOutput"; bus: BusId; on: boolean }
   | { op: "delay"; bus: BusId; ms: number }
   | { op: "listen"; source: BusId; output: BusId }
   | { op: "return"; effect: "echo" | "room"; inputs: number[]; outputs: BusId[]; level: number }

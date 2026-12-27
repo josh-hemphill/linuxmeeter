@@ -461,11 +461,14 @@ pub fn parse(args: &[String], state: &AppState) -> Result<Action, String> {
             let strips: Vec<_> = state.strips.iter().map(|s| serde_json::json!({
                 "id": s.id, "label": s.label, "kind": s.kind, "online": s.online,
                 "source": s.hw_key, "channels": s.channels, "routes": s.routes,
+                "gainDb": s.gain_db, "mute": s.mute, "solo": s.solo,
                 "voice": s.denoise, "effectiveHoldMs": s.denoise.effective_hold_ms(),
                 "blocked": state.blocked_mics.get(&s.id),
             })).collect();
             let buses: Vec<_> = state.buses.iter().map(|b| serde_json::json!({
                 "id": b.id, "label": b.label, "nodeOnline": b.online, "target": b.target_hw_key,
+                "gainDb": b.gain_db, "mute": b.mute,
+                "exactOutput": state.studio.settings.exact_outputs.contains(&b.id),
             })).collect();
             Ok(Action::Reply(serde_json::json!({
                 "version": 1, "profile": state.profile_name, "strips": strips,
@@ -601,6 +604,11 @@ mod tests {
         s.profile_name = "Night\nVoice".into();
         s.strips[0].label = r"C:\new\app.exe".into();
         s.blocked_mics.insert(s.strips[0].id, "provider missing".into());
+        s.strips[0].mute = true;
+        s.strips[1].solo = true;
+        s.strips[1].gain_db = -3.5;
+        s.buses[0].gain_db = -8.0;
+        s.studio.settings.exact_outputs.push(BusId::A1);
         let Action::Reply(line) = parse(&args(&["status", "--json"]), &s).unwrap() else { panic!() };
         let wire = wire_reply(&format!("ok: {line}"));
         let displayed = display_reply(&args(&["status", "--json"]), wire.trim_end().into());
@@ -612,6 +620,13 @@ mod tests {
         assert_eq!(json["profile"], s.profile_name);
         assert_eq!(json["strips"][0]["label"], s.strips[0].label);
         assert_eq!(json["strips"][0]["blocked"], "provider missing");
+        assert_eq!(json["strips"][0]["mute"], true);
+        assert_eq!(json["strips"][1]["solo"], true);
+        assert_eq!(json["strips"][1]["gainDb"], -3.5);
+        assert_eq!(json["buses"][0]["gainDb"], -8.0);
+        assert_eq!(json["buses"][0]["mute"], false);
+        assert_eq!(json["buses"][0]["exactOutput"], true);
+        assert_eq!(json["buses"][1]["exactOutput"], false);
         assert!(parse(&args(&["status", "--json", "unexpected"]), &s).is_err());
     }
 

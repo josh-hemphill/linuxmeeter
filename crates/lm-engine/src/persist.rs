@@ -80,10 +80,14 @@ pub fn carry_virtual_gains(p: &mut Profile, running: &[StripState]) {
 
 /// Output devices are global too: an A bus of the incoming profile plays to
 /// the device the running bus with the same id (else label) plays to, so
-/// picking a bus's device once applies to every profile.
+/// picking a bus's device once applies to every profile unless that
+/// profile explicitly requires its own saved device.
 pub fn carry_bus_targets(p: &mut Profile, running: &[BusState]) {
     let hw = || running.iter().filter(|r| r.target_hw_key.is_some());
     for b in p.buses.iter_mut().filter(|b| b.target_hw_key.is_some()) {
+        if p.studio.exact_outputs.contains(&b.id) {
+            continue;
+        }
         if let Some(r) = hw().find(|r| r.id == b.id).or_else(|| hw().find(|r| r.label == b.label)) {
             b.target_hw_key = r.target_hw_key.clone();
             b.channels = r.channels;
@@ -244,6 +248,9 @@ fn sanitize(p: &mut Profile) {
         *ms = (*ms).min(500);
         *ms != 0 && p.buses.iter().any(|b| b.id == *id)
     });
+    p.studio.exact_outputs.retain(|id| id.is_hardware() && p.buses.iter().any(|b| b.id == *id));
+    p.studio.exact_outputs.sort_unstable();
+    p.studio.exact_outputs.dedup();
     p.studio.pads.truncate(8);
     for b in &mut p.buses {
         if !b.id.is_hardware() || b.target_hw_key.as_deref().is_some_and(|k| k.is_empty() || k.starts_with("lm.")) {
@@ -395,6 +402,13 @@ mod tests {
             bus(BusId::A4, "Other", Some("alsa_output.mine")),
             bus(BusId::B1, "Mic", None),
         ];
+        let mut locked = p.clone();
+        locked.studio.exact_outputs = vec![BusId::A1, BusId::A1, BusId::A5, BusId::B1];
+        sanitize(&mut locked);
+        assert_eq!(locked.studio.exact_outputs, [BusId::A1]);
+        carry_bus_targets(&mut locked, &running);
+        assert_eq!(locked.buses[0].target_hw_key.as_deref(), Some("alsa_output.old"));
+        assert_eq!(locked.buses[1].target_hw_key, running[1].target_hw_key);
         carry_bus_targets(&mut p, &running);
         assert_eq!(p.buses[0].target_hw_key.as_deref(), Some("alsa_output.pci.analog-stereo"), "same id");
         assert_eq!(p.buses[1].target_hw_key.as_deref(), Some("alsa_output.gpu.hdmi-stereo-extra2"), "same label");

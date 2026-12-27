@@ -7,6 +7,8 @@ use super::*;
 pub struct Settings {
     pub pads: Vec<Pad>,
     pub talk: Vec<StripId>,
+    /// Wait for the profile's selected sink instead of following a card fallback.
+    pub exact_outputs: Vec<BusId>,
     pub delays: BTreeMap<BusId, u16>,
     pub deess: Vec<StripId>,
 }
@@ -97,6 +99,10 @@ pub enum Action {
         on: bool,
     },
     StopAll,
+    ExactOutput {
+        bus: BusId,
+        on: bool,
+    },
     Delay {
         bus: BusId,
         ms: u16,

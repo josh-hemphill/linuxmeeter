@@ -276,6 +276,19 @@ impl Engine {
                 return Ok(());
             }
             Request::Action(StopAll) => self.reset_studio(),
+            Request::Action(ExactOutput { bus, on }) => {
+                if !bus.is_hardware() || !self.app.buses.iter().any(|b| b.id == bus) {
+                    return Err("Choose a hardware output".into());
+                }
+                let exact = &mut self.app.studio.settings.exact_outputs;
+                exact.retain(|&id| id != bus);
+                if on {
+                    exact.push(bus);
+                }
+                // Session pins remain in force even if this preference is cleared.
+                self.reconcile();
+                self.save_now();
+            }
             Request::Action(Delay { bus, ms }) => {
                 if ms > 500 || !self.app.buses.iter().any(|b| b.id == bus) {
                     return Err("Choose a bus and 0–500 ms".into());

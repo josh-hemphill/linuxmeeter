@@ -2796,3 +2796,79 @@ fn removed_channel_retires_pads_even_when_its_id_returns() {
     e.stop();
     clear_config();
 }
+
+#[test]
+#[ignore = "private test server only"]
+fn exact_output_avoids_fallback_even_after_a_restart() {
+    use lm_protocol::EngineCommand;
+    let (mut rig, mut e, a, b) = studio_rig();
+    let headset = "alsa_output.lm-switch.analog-stereo";
+    let speaker = "alsa_output.lm-switch.analog-surround-40";
+    let primary = test_sink(&rig, headset, "FL,FR");
+    let _fallback = sink_with_ports(&rig, speaker, "FL,FR", true);
+    let out = rig.tap("fallback", speaker);
+    rig.settle(300);
+    e.send(EngineCommand::SetBusTarget {
+        bus: a.id,
+        hw_key: headset.into(),
+        channels: None,
+    });
+    e.send(EngineCommand::SetRoute {
+        strip: 1,
+        bus: a.id,
+        on: true,
+    });
+    rig.settle(750);
+    e.snapshot();
+    assert_eq!(rig.link_count(&a.tap_node(), headset), 2);
+    assert!(e
+        .studio(Studio::ExactOutput {
+            bus: b.id,
+            on: true
+        })
+        .is_err());
+    e.studio(Studio::ExactOutput {
+        bus: a.id,
+        on: true,
+    })
+    .unwrap();
+    drop(primary);
+    rig.settle(450);
+    e.stop();
+    rig.settle(300);
+    let mut e = RunningEngine::start();
+    rig.settle(800);
+    e.snapshot();
+    assert_eq!(e.state.studio.settings.exact_outputs, [a.id]);
+    assert_eq!(rig.link_count(&a.tap_node(), speaker), 0);
+    assert!(!rig
+        .state
+        .borrow()
+        .seen_routes
+        .contains(&(a.tap_node(), speaker.into())));
+    assert!(
+        out.drain()[0] < -70.,
+        "the replacement port received private audio"
+    );
+    let back = test_sink(&rig, headset, "FL,FR");
+    rig.settle(550);
+    assert_eq!(rig.link_count(&a.tap_node(), headset), 2);
+    drop(back);
+    rig.settle(350);
+    assert_eq!(rig.link_count(&a.tap_node(), speaker), 0);
+    // A queued change from before the disconnect cannot unpin this bus.
+    assert!(e.studio(Studio::ExactOutput { bus: a.id, on: false }).is_err());
+    assert_eq!(e.state.studio.settings.exact_outputs, [a.id]);
+    // Positive control. With the preference cleared, the ordinary heuristic
+    // recognizes the surviving same-card port and the tone becomes audible.
+    e.studio(Studio::ExactOutput {
+        bus: a.id,
+        on: false,
+    })
+    .unwrap();
+    rig.settle(500);
+    assert_eq!(rig.link_count(&a.tap_node(), speaker), 2);
+    assert!((rig.measure(&out, 300)[0] + 20.).abs() < 1.);
+    e.stop();
+    clear_config();
+}
