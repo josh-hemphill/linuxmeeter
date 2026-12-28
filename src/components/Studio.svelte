@@ -4,6 +4,7 @@
   import { ipc } from "../lib/ipc";
   import type { BusId, BusState, StudioAction } from "../lib/types";
   import { ui } from "../lib/state/ui.svelte";
+  import { effects as catalog, findEffects, type EffectId } from "../lib/utils/effects";
   import { dock } from "../lib/utils/dock";
   import { destinationIssue, monitorIssue, outputDevice, returnIssue, toggle } from "../lib/utils/studio";
   import ToolIcon from "./ToolIcon.svelte";
@@ -24,7 +25,16 @@
   let selected = $state("");
   let rename = $state("");
   let padName = $state("");
-  let returnType = $state<"echo" | "room">("echo");
+  let effectId = $state<EffectId | null>(null);
+  let query = $state("");
+  let results = $derived(findEffects(catalog, query));
+  let editor = $derived(catalog.find((item) => item.id === effectId));
+
+  function effectStatus(id: EffectId) {
+    if (id === "echo" || id === "room") return st?.sessions[id] ? "Live" : "";
+    const count = id === "deess" ? settings?.deess.length : Object.values(settings?.delays ?? {}).filter(Boolean).length;
+    return count ? count + " active" : "";
+  }
   let sends = $state<number[]>([]);
   let returns = $state<BusId[]>([]);
   let level = $state(-15);
@@ -226,12 +236,42 @@
 {/snippet}
 
 {#snippet effects()}
-  <section>
-    <h3><ToolIcon name="studio" />Shared effect</h3>
-    <div class="grid">
-      <button class="tool-btn" aria-pressed={returnType === "echo"} onclick={() => returnType = "echo"}>Three-tap echo</button>
-      <button class="tool-btn" aria-pressed={returnType === "room"} onclick={() => returnType = "room"}>Stereo room</button>
+  {#if !editor}
+    <section class="library">
+      <h3><ToolIcon name="studio" />Effect library</h3>
+      <input type="search" class="tool-input" aria-label="Search effects"
+        placeholder="Search effects, providers or placement" bind:value={query} />
+      {#each results as item (item.id)}
+        {@const status = effectStatus(item.id)}
+        <button class="entry" onclick={() => effectId = item.id}>
+          <span class="name">{item.name} {#if status}<b>{status}</b>{/if}</span>
+          <span>{item.provider} · {item.placement}</span>
+          <span>{item.description}</span>
+          <ToolIcon name="arrow" />
+        </button>
+      {:else}
+        <p>No matching effects.</p>
+        <button class="tool-btn" onclick={() => query = ""}>Clear search</button>
+      {/each}
+    </section>
+  {:else}
+    <div class="back">
+      <button class="tool-btn" onclick={() => effectId = null}>‹ Library</button>
+      <span>{editor.provider} · {editor.placement}</span>
     </div>
+    {#if editor.id === "echo" || editor.id === "room"}
+      {@render sharedReturn(editor.id, editor.name)}
+    {:else if editor.id === "deess"}
+      {@render deEsser()}
+    {:else}
+      {@render busDelay()}
+    {/if}
+  {/if}
+{/snippet}
+
+{#snippet sharedReturn(returnType: "echo" | "room", name: string)}
+  <section>
+    <h3><ToolIcon name="studio" />{name}</h3>
     <h4>Send from</h4>
     <div class="grid">
       {#each mixer.strips as s (s.id)}
@@ -255,6 +295,9 @@
       </button>
     </div>
   </section>
+{/snippet}
+
+{#snippet deEsser()}
   <section>
     <h3><ToolIcon name="dynamics" />De-esser</h3>
     <p>Energy above 5.2 kHz triggers full-band compression. Toggling briefly rebuilds that input.</p>
@@ -265,6 +308,9 @@
       {/each}
     </div>
   </section>
+{/snippet}
+
+{#snippet busDelay()}
   <section>
     <h3>Bus delay · ms</h3>
     <p>0–500 ms after the limiter. Changes rebuild the bus and end affected recordings.</p>
@@ -424,4 +470,15 @@
   details { border-radius: 3px; background: var(--bg-1); padding: 9px; overflow-wrap: anywhere; }
   summary { cursor: pointer; }
   details .row, details summary { margin-block: 4px; }
+  .back { display: flex; gap: 12px; align-items: center; padding: 12px 15px 0; color: var(--text-2); }
+  .entry {
+    display: grid; grid-template-columns: 1fr auto; gap: 4px 10px;
+    padding: 12px; border: 1px solid var(--border-1); border-radius: 4px;
+    background: var(--bg-3); text-align: left; font-size: 12px; color: var(--text-2);
+  }
+  .entry:hover { border-color: var(--accent); background: var(--bg-4); }
+  .entry span { grid-column: 1; overflow-wrap: anywhere; }
+  .entry .name { color: var(--text-1); font-size: 13px; font-weight: 600; }
+  .entry b { color: var(--accent); font: 11px var(--mono); margin-left: 5px; }
+  .entry :global(svg) { grid-column: 2; grid-row: 1 / 4; align-self: center; color: var(--accent); }
 </style>
