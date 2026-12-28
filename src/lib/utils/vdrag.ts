@@ -58,6 +58,7 @@ export function vdrag(el: HTMLElement, opts: VDragOptions): { destroy(): void } 
 
   const key = (e: KeyboardEvent) => {
     if (dragging && e.key === "Escape") {
+      e.preventDefault();
       dragging = false;
       el.classList.remove("dragging");
       opts.set(startVal);

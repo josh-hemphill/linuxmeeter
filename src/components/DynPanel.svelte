@@ -2,6 +2,7 @@
   import type { StripState } from "../lib/types";
   import { mixer } from "../lib/state/mixer.svelte";
   import { ui } from "../lib/state/ui.svelte";
+  import ToolDialog from "./ToolDialog.svelte";
   import Knob from "./Knob.svelte";
   import { onMount } from "svelte";
   import { getMeter, markDirty, registerRenderer } from "../lib/state/meters";
@@ -12,17 +13,9 @@
   }
   let { strip }: Props = $props();
 
-  function commitVoice(field: "thresholdPct" | "holdMs", input: HTMLInputElement) {
-    if (!input.value || !input.validity.valid) {
-      input.value = String(strip.denoise[field]);
-      return;
-    }
-    mixer.setDenoiseParams(strip.id, { [field]: input.valueAsNumber });
-  }
-
   // ---- compressor transfer curve ----
-  const CW = 150;
-  const CH = 150;
+  const CW = 140;
+  const CH = 140;
   const DB_MIN = -60; // both axes: -60..0 dBFS
 
   let canvas: HTMLCanvasElement;
@@ -318,73 +311,19 @@
   function close() {
     ui.dynStrip = null;
   }
-  function onkeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") close();
-  }
-
   const fmtMs = (v: number) => (v < 10 ? `${v.toFixed(1)} ms` : `${Math.round(v)} ms`);
 </script>
 
-<svelte:window {onkeydown} />
 
-<!-- scrim click closes; Esc handled on window -->
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="scrim" onclick={(e) => e.target === e.currentTarget && close()}>
-  <div class="panel" role="dialog" aria-label="Dynamics">
-    <header>
-      <div class="title">DYNAMICS <span class="sub">{strip.label}</span></div>
-      <button class="closebtn" title="Close" onclick={close}>
-        <svg width="11" height="11" viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.25" /></svg>
-      </button>
-    </header>
-
-    <section class="voicefields">
-      <button class="enbtn" class:active={strip.stereo.mono} aria-pressed={strip.stereo.mono}
-        onclick={() => mixer.setStereo(strip.id, { mono: !strip.stereo.mono })}>MONO</button>
-      <button class="enbtn" class:active={strip.stereo.swap} aria-pressed={strip.stereo.swap} disabled={strip.stereo.mono}
-        onclick={() => mixer.setStereo(strip.id, { swap: !strip.stereo.swap })}>SWAP L/R</button>
-      <label>Balance L
-        <input type="range" min="-100" max="100" step="1" value={strip.stereo.balance}
-          oninput={(e) => mixer.setStereo(strip.id, { balance: e.currentTarget.valueAsNumber })} />
-        R</label>
-      <button class="enbtn" title="Center balance" onclick={() => mixer.setStereo(strip.id, { balance: 0 })}>{strip.stereo.balance || "CENTER"}</button>
-    </section>
-
-    {#if strip.kind === "hardware"}
-      {@const voice = strip.denoise}
-      {@const blocked = mixer.blockedMics[strip.id]}
-      <section class="voice">
-        <div class="sechead">
-          <span class="secname">VOICE · RNNoise</span>
-          <button class="enbtn" aria-pressed={voice.enabled} class:active={voice.enabled}
-            onclick={() => mixer.setDenoiseParams(strip.id, { enabled: !voice.enabled })}>
-            {voice.enabled ? "ON" : "OFF"}
-          </button>
-        </div>
-        <div class="voicefields">
-          <label>Speech threshold (%) <input type="number" min="0" max="99" step="1"
-            value={voice.thresholdPct} onchange={(e) => commitVoice("thresholdPct", e.currentTarget)} /></label>
-          <label>Hold (ms) <input type="number" min="200" max="1000" step="1"
-            value={voice.holdMs} onchange={(e) => commitVoice("holdMs", e.currentTarget)} /></label>
-        </div>
-        <div class="voiceinfo">Effective hold {Math.ceil(voice.holdMs / 10) * 10} ms · Adds about 30 ms when on</div>
-        {#if blocked}
-          <div role="alert">{blocked}. Mic blocked. Turning off sends unfiltered audio.
-            <button class="enbtn" onclick={() => mixer.retryHardware({ strip: strip.id })}>RETRY</button>
-          </div>
-        {:else if voice.enabled && !strip.online}
-          <div role="status">Waiting for capture device and filter.</div>
-        {/if}
-      </section>
-    {/if}
-
-    <section>
+<ToolDialog title="Dynamics" context={strip.label} icon="dynamics" {close}>
+  <div class="modules" class:virtual={strip.kind === "virtual"}>
+    <section class="compressor" aria-label="Compressor">
       <div class="sechead">
         <span class="secname">COMPRESSOR</span>
         <span class="secbtns">
           <button class="enbtn" title="Reset compressor to defaults" onclick={resetComp}>RESET</button>
           <button
-            class="enbtn"
+            class="enbtn" aria-label="Compressor"
             class:active={strip.comp.enabled}
             aria-pressed={strip.comp.enabled}
             onclick={() => mixer.setCompParams(strip.id, { ...strip.comp, enabled: !strip.comp.enabled })}
@@ -414,24 +353,23 @@
           <span class="grval">{liveText.comp}</span>
         </div>
         <div class="knobs">
-          <Knob label="THRESH" min={-60} max={0} value={strip.comp.thresholdDb} defaultValue={-18} onchange={(v) => setComp({ thresholdDb: v })} />
-          <Knob label="RATIO" min={1} max={20} taper="log" value={strip.comp.ratio} defaultValue={4} fmt={(v) => `${v.toFixed(1)}:1`} onchange={(v) => setComp({ ratio: Math.round(v * 10) / 10 })} />
-          <Knob label="MAKEUP" min={-12} max={24} value={strip.comp.makeupDb} defaultValue={0} onchange={(v) => setComp({ makeupDb: Math.round(v * 2) / 2 })} />
-          <Knob label="ATTACK" min={0.1} max={500} taper="log" value={strip.comp.attackMs} defaultValue={20} fmt={fmtMs} onchange={(v) => setComp({ attackMs: Math.round(v * 10) / 10 })} />
-          <Knob label="RELEASE" min={10} max={2000} taper="log" value={strip.comp.releaseMs} defaultValue={100} fmt={fmtMs} onchange={(v) => setComp({ releaseMs: Math.round(v) })} />
+          <Knob readout label="THRESH" min={-60} max={0} value={strip.comp.thresholdDb} defaultValue={-18} onchange={(v) => setComp({ thresholdDb: v })} />
+          <Knob readout label="RATIO" min={1} max={20} taper="log" value={strip.comp.ratio} defaultValue={4} fmt={(v) => `${v.toFixed(1)}:1`} onchange={(v) => setComp({ ratio: Math.round(v * 10) / 10 })} />
+          <Knob readout label="MAKEUP" min={-12} max={24} value={strip.comp.makeupDb} defaultValue={0} onchange={(v) => setComp({ makeupDb: Math.round(v * 2) / 2 })} />
+          <Knob readout label="ATTACK" min={0.1} max={500} taper="log" value={strip.comp.attackMs} defaultValue={20} fmt={fmtMs} onchange={(v) => setComp({ attackMs: Math.round(v * 10) / 10 })} />
+          <Knob readout label="RELEASE" min={10} max={2000} taper="log" value={strip.comp.releaseMs} defaultValue={100} fmt={fmtMs} onchange={(v) => setComp({ releaseMs: Math.round(v) })} />
         </div>
       </div>
     </section>
 
-    <div class="sep"></div>
 
-    <section>
+    <section class="gate" aria-label="Gate">
       <div class="sechead">
         <span class="secname">GATE</span>
         <span class="secbtns">
           <button class="enbtn" title="Reset gate to defaults" onclick={resetGate}>RESET</button>
           <button
-            class="enbtn"
+            class="enbtn" aria-label="Gate"
             class:active={strip.gate.enabled}
             aria-pressed={strip.gate.enabled}
             onclick={() => mixer.setGateParams(strip.id, { ...strip.gate, enabled: !strip.gate.enabled })}
@@ -441,85 +379,109 @@
         </span>
       </div>
       <div class="gatelive" title="Input level (after the strip fader) against the gate threshold">
-        <canvas class="gatebar" bind:this={gateBar} style:width="{GATE_W}px" style:height="{GATE_H}px"></canvas>
+        <canvas class="gatebar" bind:this={gateBar} style:height="{GATE_H}px"></canvas>
         <span class="gatestate" class:closed={!liveText.open}>{liveText.gate}</span>
       </div>
       <div class="levelnote">input {liveText.level}</div>
       <div class="knobs gaterow">
-        <Knob label="THRESH" min={-70} max={0} value={strip.gate.thresholdDb} defaultValue={-40} onchange={(v) => setGate({ thresholdDb: v })} />
-        <Knob label="ATTACK" min={0.1} max={500} taper="log" value={strip.gate.attackMs} defaultValue={20} fmt={fmtMs} onchange={(v) => setGate({ attackMs: Math.round(v * 10) / 10 })} />
-        <Knob label="RELEASE" min={10} max={2000} taper="log" value={strip.gate.releaseMs} defaultValue={100} fmt={fmtMs} onchange={(v) => setGate({ releaseMs: Math.round(v) })} />
-        <Knob label="HOLD" min={1} max={1000} taper="log" value={strip.gate.holdMs} defaultValue={50} fmt={fmtMs} onchange={(v) => setGate({ holdMs: Math.round(v) })} />
+        <Knob readout label="THRESH" min={-70} max={0} value={strip.gate.thresholdDb} defaultValue={-40} onchange={(v) => setGate({ thresholdDb: v })} />
+        <Knob readout label="ATTACK" min={0.1} max={500} taper="log" value={strip.gate.attackMs} defaultValue={20} fmt={fmtMs} onchange={(v) => setGate({ attackMs: Math.round(v * 10) / 10 })} />
+        <Knob readout label="RELEASE" min={10} max={2000} taper="log" value={strip.gate.releaseMs} defaultValue={100} fmt={fmtMs} onchange={(v) => setGate({ releaseMs: Math.round(v) })} />
+        <Knob readout label="HOLD" min={1} max={1000} taper="log" value={strip.gate.holdMs} defaultValue={50} fmt={fmtMs} onchange={(v) => setGate({ holdMs: Math.round(v) })} />
+      </div>
+    </section>
+
+    {#if strip.kind === "hardware"}
+      {@const voice = strip.denoise}
+      {@const blocked = mixer.blockedMics[strip.id]}
+      <section class="voice" aria-label="RNNoise">
+        <div class="sechead">
+          <span class="secname">VOICE · RNNoise</span>
+          <button class="enbtn" aria-label="RNNoise" aria-pressed={voice.enabled} class:active={voice.enabled}
+            onclick={() => mixer.setDenoiseParams(strip.id, { enabled: !voice.enabled })}>
+            {voice.enabled ? "ON" : "OFF"}
+          </button>
+        </div>
+        <div class="voice-knobs">
+          <Knob label="SPEECH" readout min={0} max={99} step={1} value={voice.thresholdPct}
+            defaultValue={60} fmt={(v) => v + "%"}
+            onchange={(thresholdPct) => mixer.setDenoiseParams(strip.id, { thresholdPct })} />
+          <Knob label="HOLD" readout min={200} max={1000} step={1} value={voice.holdMs}
+            defaultValue={250} fmt={fmtMs}
+            onchange={(holdMs) => mixer.setDenoiseParams(strip.id, { holdMs })} />
+        </div>
+        <div class="info">
+          <div>Effective hold <b>{Math.ceil(voice.holdMs / 10) * 10} ms</b></div>
+          <div>Latency when on <b>~30 ms</b></div>
+        </div>
+        {#if blocked}
+          <div role="alert">{blocked}. Mic blocked. Turning off sends unfiltered audio.
+            <button class="enbtn" onclick={() => mixer.retryHardware({ strip: strip.id })}>RETRY</button>
+          </div>
+        {:else if voice.enabled && !strip.online}
+          <div role="status">Waiting for the mic and filter.</div>
+        {/if}
+      </section>
+    {/if}
+
+    <section class="stereo" aria-label="Stereo">
+      <div class="sechead">
+        <span class="secname">STEREO</span>
+        <button class="enbtn" title="Center balance" onclick={() => mixer.setStereo(strip.id, { balance: 0 })}>CENTER</button>
+      </div>
+      <div class="stereo-row">
+        <Knob label="BALANCE" bipolar readout min={-100} max={100} step={1}
+          value={strip.stereo.balance} defaultValue={0}
+          fmt={(v) => v === 0 ? "C" : (v < 0 ? "L " : "R ") + Math.abs(v)}
+          onchange={(balance) => mixer.setStereo(strip.id, { balance })} />
+        <div class="secbtns">
+          <button class="enbtn" class:active={strip.stereo.mono} aria-pressed={strip.stereo.mono}
+            onclick={() => mixer.setStereo(strip.id, { mono: !strip.stereo.mono })}>MONO</button>
+          <button class="enbtn" class:active={strip.stereo.swap && !strip.stereo.mono}
+            aria-pressed={strip.stereo.swap && !strip.stereo.mono} disabled={strip.stereo.mono}
+            title={strip.stereo.mono ? "Switch off mono to swap channels" : "Swap left and right"}
+            onclick={() => mixer.setStereo(strip.id, { swap: !strip.stereo.swap })}>SWAP L/R</button>
+        </div>
       </div>
     </section>
   </div>
-</div>
+</ToolDialog>
 
 <style>
-  .voice { display: grid; gap: 7px; }
-  .voicefields { align-items: center; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
-  .voicefields input { width: 56px; background: var(--bg-1); color: var(--text-1); padding: 3px; }
-  .voicefields, .voiceinfo { color: var(--text-2); font-size: 11px; }
-  .voice [role="alert"] { color: var(--text-1); font-size: 12px; }
-  .voice .active, .voicefields .active { color: var(--accent); }
-
-  .scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    background: rgba(10, 11, 13, 0.7);
+  .modules {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 268px;
+    grid-template-areas: "comp voice" "gate stereo";
+    gap: 1px;
+    background: var(--border-1);
+    overflow: auto;
+  }
+  .virtual { grid-template-areas: "comp gate" "comp stereo"; }
+  .compressor { grid-area: comp; }
+  .gate { grid-area: gate; }
+  .voice { grid-area: voice; }
+  .stereo { grid-area: stereo; }
+  .stereo-row, .voice-knobs {
     display: flex;
     align-items: center;
-    justify-content: center;
-  }
-  .panel {
-    max-height: calc(100vh - 24px);
-    overflow-y: auto;
-    width: 420px;
-    background: var(--bg-2);
-    border: 1px solid var(--border-1);
-    border-radius: 6px;
-    box-shadow: inset 0 1px 0 var(--hl-top), 0 8px 24px rgba(0, 0, 0, 0.6);
-    padding: 12px;
-    display: flex;
-    flex-direction: column;
+    justify-content: space-evenly;
     gap: 10px;
-  }
-  header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .title {
     flex: 1;
-    font-size: 12px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
   }
-  .title .sub {
-    color: var(--text-2);
-    font-weight: 500;
-    margin-left: 6px;
-  }
-  .closebtn {
-    width: 24px;
-    height: 22px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--text-2);
-    border-radius: 2px;
-  }
-  .closebtn:hover {
-    background: var(--mute);
-    color: #fff;
-  }
-  .sep {
-    height: 1px;
-    background: var(--border-0);
-    margin: 0 -12px;
+  .info { display: grid; gap: 6px; background: var(--bg-1); border-radius: 3px; padding: 8px 10px; }
+  .info div { display: flex; justify-content: space-between; color: var(--text-2); font-size: 11px; }
+  .info b { color: var(--text-1); font: 11px var(--mono); }
+  .voice [role=alert], .voice [role=status] { font-size: 12px; color: var(--accent); line-height: 1.5; overflow-wrap: anywhere; }
+  .gatebar { flex: 1; width: 0; min-width: 0; }
+  .enbtn:disabled { opacity: .45; cursor: default; }
+  .enbtn:not(:disabled):hover { border-color: var(--accent); color: var(--accent); }
+  @media (max-width: 710px) {
+    .modules, .modules.virtual { grid-template-columns: minmax(0, 1fr); grid-template-areas: "comp" "gate" "voice" "stereo"; }
+    .comprow { flex-wrap: wrap; }
   }
   section {
+    padding: 14px 16px;
+    background: var(--bg-2);
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -530,7 +492,7 @@
     justify-content: space-between;
   }
   .secname {
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.08em;
     color: var(--text-2);
@@ -540,12 +502,12 @@
     gap: 4px;
   }
   .enbtn {
-    height: 20px;
-    padding: 0 10px;
+    height: 23px;
+    padding: 0 8px;
     font: 500 10px var(--mono);
     letter-spacing: 0.06em;
     background: var(--bg-3);
-    color: var(--text-3);
+    color: var(--text-2);
     border: 1px solid var(--border-0);
     border-radius: 2px;
     box-shadow: inset 0 1px 0 var(--hl-top);
@@ -607,18 +569,20 @@
     color: var(--meter-red);
   }
   .levelnote {
-    color: var(--text-3);
+    color: var(--text-2);
     margin-top: -6px;
   }
   .comprow {
     display: flex;
-    gap: 14px;
-    align-items: flex-start;
+    gap: 8px;
+    align-items: center;
+    flex: 1;
   }
   .knobs {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    gap: 10px 6px;
+    gap: 12px 6px;
+    justify-items: center;
     flex: 1;
   }
   .gaterow {

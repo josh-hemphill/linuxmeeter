@@ -112,11 +112,13 @@
       <button
         class="pbtn"
         class:active={strip.gate.enabled || strip.comp.enabled || strip.denoise.enabled}
-        aria-pressed={strip.gate.enabled || strip.comp.enabled || strip.denoise.enabled}
+        class:blocked={!!mixer.blockedMics[strip.id]}
+        aria-haspopup="dialog"
+        aria-label={mixer.blockedMics[strip.id] ? "Mic blocked · Open dynamics" : "Dynamics for " + strip.label}
         title={mixer.blockedMics[strip.id] ?? "Open stereo, voice, gate and compressor controls"}
         onclick={() => (ui.dynStrip = strip.id)}
       >
-        {mixer.blockedMics[strip.id] ? "BLOCKED" : strip.denoise.enabled ? "VOICE" : "DYN"}
+        {mixer.blockedMics[strip.id] ? "ERR" : "DYN"}
       </button>
     </div>
   </div>
@@ -196,4 +198,5 @@
     color: var(--accent);
     border-color: var(--accent);
   }
+  .pbtn.blocked { color: var(--clip); border-color: var(--clip); }
 </style>

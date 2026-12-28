@@ -16,6 +16,10 @@
     onenabledchange?: (on: boolean) => void;
     /** "log" gives musically-even travel for time/ratio ranges (min must be > 0). */
     taper?: "linear" | "log";
+    /** Quantize linear controls, including a single increment per arrow key. */
+    step?: number;
+    readout?: boolean;
+    bipolar?: boolean;
   }
   let {
     label,
@@ -28,6 +32,9 @@
     enabled,
     onenabledchange,
     taper = "linear",
+    step,
+    readout = false,
+    bipolar = false,
   }: Props = $props();
 
   let bypassed = $derived(enabled === false);
@@ -57,11 +64,31 @@
   }
 
   const trackPath = arcPath(12, A0, A0 + SWEEP);
-  let valuePath = $derived(t > 0.004 ? arcPath(12, A0, angle) : "");
+  let origin = $derived(bipolar ? A0 + SWEEP * toT(0) : A0);
+  let valuePath = $derived(Math.abs(angle - origin) > 0.01 ?
+    arcPath(12, Math.min(angle, origin), Math.max(angle, origin)) : "");
+
+  function change(next: number) {
+    const v = step ? min + Math.round((next - min) / step) * step : next;
+    const clamped = Math.max(min, Math.min(max, v));
+    if (value !== clamped) onchange(clamped);
+  }
+
+  function onkeydown(e: KeyboardEvent) {
+    const direction = e.key === "ArrowUp" || e.key === "ArrowRight" ? 1
+      : e.key === "ArrowDown" || e.key === "ArrowLeft" ? -1 : 0;
+    if (e.key === "Home") change(min);
+    else if (e.key === "End") change(max);
+    else if (!direction) return;
+    else if (step) change(value + direction * step);
+    else change(fromT(toT(value) + direction * (e.shiftKey ? 0.002 : 0.02)));
+    e.preventDefault();
+  }
 </script>
 
 <div
   class="knob"
+  class:has-value={readout}
   class:off={bypassed}
   role="slider"
   tabindex="0"
@@ -69,18 +96,13 @@
   aria-valuemin={min}
   aria-valuemax={max}
   aria-valuenow={Math.round(value * 10) / 10}
+  aria-valuetext={fmt(value)}
   onpointerenter={() => (hovering = true)}
   onpointerleave={() => (hovering = false)}
-  onkeydown={(e) => {
-    const step = e.shiftKey ? 0.002 : 0.02;
-    if (e.key === "ArrowUp") onchange(fromT(Math.min(1, toT(value) + step)));
-    else if (e.key === "ArrowDown") onchange(fromT(Math.max(0, toT(value) - step)));
-    else return;
-    e.preventDefault();
-  }}
+  {onkeydown}
   use:vdrag={{
     get: () => toT(value),
-    set: (v) => onchange(fromT(v)),
+    set: (v) => change(fromT(v)),
     pixels: () => 150,
     reset: () => toT(defaultValue),
     wheelStep: 0.025,
@@ -97,7 +119,10 @@
   {#if themeOf(ui.theme).textKnobs}
     <div class="ktext" aria-hidden="true">[{"#".repeat(Math.round(t * 8)).padEnd(8, ".")}]</div>
   {/if}
-  {#if onenabledchange}
+  {#if readout}
+    <div class="lbl">{label}</div>
+    <div class="lbl val">{fmt(value)}</div>
+  {:else if onenabledchange}
     <button
       class="lbl lblbtn"
       class:val={hovering}
@@ -127,6 +152,10 @@
     cursor: ns-resize;
     touch-action: none;
   }
+  .knob.has-value { width: auto; min-width: 52px; }
+  .has-value .lbl { font-size: 10px; font-weight: 600; }
+  .has-value .lbl.val { font-size: 11px; color: var(--text-1); }
+  .has-value:is(:hover,:focus-visible,:global(.dragging)) .lbl.val { color: var(--accent); }
   .lbl {
     font-size: 10px;
     letter-spacing: 0.04em;
