@@ -35,6 +35,9 @@ pub fn list(model: &GraphModel, rules: &Rules) -> Vec<AppRoute> {
     // An assignment is a request. List the actual destinations separately,
     // including multiple streams or a manual move in another control panel.
     let mut targets = BTreeMap::<&str, std::collections::BTreeSet<String>>::new();
+    // Count nodes, not links (usually one link per channel). A stream can be
+    // unlinked or split, and distinct sinks can have the same display name.
+    let mut matches = HashMap::new();
     for link in model.links.values() {
         let (Some(stream), Some(sink)) = (
             model.nodes.get(&link.output_node),
@@ -43,23 +46,31 @@ pub fn list(model: &GraphModel, rules: &Rules) -> Vec<AppRoute> {
             continue;
         };
         if is_app_stream(stream) && sink.media_class == "Audio/Sink" {
+            if let Some(strip) = rules.get(key(stream)) {
+                let linked = sink.name == format!("lm.strip.{strip}");
+                *matches.entry(stream.id).or_insert(true) &= linked;
+            }
             targets
                 .entry(key(stream))
                 .or_default()
                 .insert(sink.description.clone());
         }
     }
-    let mut playing: BTreeMap<&str, bool> =
-        rules.keys().map(|name| (name.as_str(), false)).collect();
+    let mut counts: BTreeMap<&str, (usize, usize)> =
+        rules.keys().map(|name| (name.as_str(), (0, 0))).collect();
     for node in model.nodes.values().filter(|n| is_app_stream(n)) {
-        playing.insert(key(node), true);
+        let (open, routed) = counts.entry(key(node)).or_default();
+        *open += 1;
+        *routed += usize::from(matches.get(&node.id) == Some(&true));
     }
-    playing
+    counts
         .into_iter()
-        .map(|(name, playing)| AppRoute {
+        .map(|(name, (streams, on_strip))| AppRoute {
             name: name.to_string(),
             strip: rules.get(name).copied(),
-            playing,
+            playing: streams > 0,
+            streams,
+            on_strip,
             targets: targets
                 .remove(name)
                 .unwrap_or_default()
@@ -187,6 +198,7 @@ mod tests {
     fn lists_playing_and_remembered_apps_once_each() {
         let m = model(&[stream(1, "Firefox"), stream(2, "Firefox"), stream(3, "mpv")]);
         let got = list(&m, &rules(&[("Firefox", 3), ("vesktop", 4)]));
+        assert_eq!(got.iter().map(|a| a.streams).collect::<Vec<_>>(), [2, 1, 0]);
         let want = [
             ("Firefox", Some(3), true),
             ("mpv", None, true),
@@ -197,6 +209,38 @@ mod tests {
             .map(|a| (a.name.as_str(), a.strip, a.playing))
             .collect();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn route_status_counts_streams_and_checks_sink_identity() {
+        let mut m = model(&[
+            stream(1, "Chat"),
+            stream(2, "Chat"),
+            stream(3, "Chat"),
+            stream(4, "Chat"),
+            BROWSER,
+            (31, 2034, "lm.strip.4", "Audio/Sink", "lm.strip.4"),
+        ]);
+        m.nodes.get_mut(&30).unwrap().description = "Same".into();
+        m.nodes.get_mut(&31).unwrap().description = "Same".into();
+        // Stereo on the chosen sink, another sink, both sinks, and no link.
+        for (id, output_node, input_node) in
+            [(1, 1, 30), (2, 1, 30), (3, 2, 31), (4, 3, 30), (5, 3, 31)]
+        {
+            m.links.insert(
+                id,
+                crate::registry::LinkInfo {
+                    id,
+                    output_node,
+                    input_node,
+                    output_port: id,
+                    input_port: id + 10,
+                },
+            );
+        }
+        let rows = list(&m, &rules(&[("Chat", 3)]));
+        assert_eq!(rows[0].targets, ["Same"]);
+        assert_eq!((rows[0].streams, rows[0].on_strip), (4, 1));
     }
 
     /// Games launched once must not pile up: only apps the user chose a strip

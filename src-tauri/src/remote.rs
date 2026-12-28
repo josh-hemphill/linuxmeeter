@@ -583,6 +583,7 @@ mod tests {
         let mut state = super::AppState::default();
         state.apps.push(lm_protocol::AppRoute {
             name: "private-app".into(), strip: Some(3), playing: true, targets: vec!["private-sink".into()],
+            streams: 1, on_strip: 1,
         });
         state
             .studio

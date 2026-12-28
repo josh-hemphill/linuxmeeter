@@ -92,6 +92,18 @@ fn policy_moves_streams_on_assignment_reopen_restart_and_forget() {
     );
     linked(&engine, app, "Music");
 
+    let duplicate = Playback::new(app);
+    wait(&engine, |s| {
+        s.apps
+            .iter()
+            .any(|a| a.name == app && a.streams == 2 && a.on_strip == 2 && a.targets == ["Music"])
+    });
+    drop(duplicate);
+    wait(&engine, |s| {
+        s.apps
+            .iter()
+            .any(|a| a.name == app && a.streams == 1 && a.on_strip == 1)
+    });
     drop(first);
     wait(&engine, |s| {
         s.apps.iter().any(|a| a.name == app && !a.playing)
