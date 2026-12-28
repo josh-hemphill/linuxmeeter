@@ -65,7 +65,8 @@ export interface Ipc {
   setSolo(stripId: number, solo: boolean): Promise<void>;
   setRoute(stripId: number, bus: BusId, on: boolean): Promise<void>;
   setGateParams(stripId: number, params: GateParams): Promise<void>;
-  recordBus(profile: string, generation: number, buses: BusId[], gain: number): Promise<void>;
+  chooseRecordingFile(): Promise<[number, string] | null>;
+  recordBus(fileId: number, profile: string, generation: number, buses: BusId[], gain: number): Promise<void>;
   studio(generation: number, action: import("./types").StudioAction): Promise<void>;
   playWav(generation: number, outputs: BusId[], gain: number): Promise<void>;
   stopRecording(): Promise<void>;
@@ -175,7 +176,8 @@ function tauriIpc(): Ipc {
     setSolo: (stripId, solo) => invoke("set_solo", { stripId, solo }),
     setRoute: (stripId, bus, on) => invoke("set_route", { stripId, bus, on }),
     setGateParams: (stripId, params) => invoke("set_gate_params", { stripId, params }),
-    recordBus: (profile, generation, buses, gain) => invoke("record_bus", { profile, generation, buses, gain }),
+    chooseRecordingFile: () => invoke("choose_recording_file"),
+    recordBus: (fileId, profile, generation, buses, gain) => invoke("record_bus", { fileId, profile, generation, buses, gain }),
     studio: (generation, action) => invoke("studio", { generation, action }),
     playWav: (generation, outputs, gain) => invoke("play_wav", { generation, outputs, gain }),
     stopRecording: () => invoke("stop_recording"),

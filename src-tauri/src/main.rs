@@ -4,6 +4,7 @@ mod backup;
 mod clock;
 mod control;
 mod notify;
+mod record_file;
 mod remote;
 mod settings;
 mod shortcuts;
@@ -240,26 +241,16 @@ async fn play_wav(
 
 #[tauri::command]
 async fn record_bus(
-    app: tauri::AppHandle,
+    selection: tauri::State<'_, record_file::Selection>,
+    file_id: u32,
     data: tauri::State<'_, AppData>,
     profile: String,
     generation: u64,
     buses: Vec<BusId>,
     gain: i16,
 ) -> Result<(), String> {
-    use tauri_plugin_dialog::DialogExt;
-    let bus = buses.first().ok_or("Choose a bus")?;
-    let Some(path) = app.dialog().file()
-        .set_title(format!("Record {buses:?} to a new WAV file"))
-        .set_file_name(format!("linuxmeeter-{bus:?}.wav"))
-        .add_filter("Stereo PCM", &["wav"])
-        .blocking_save_file()
-    else { return Ok(()) };
-    let mut path = path.into_path().map_err(|e| e.to_string())?;
-    if path.extension().is_none() { path.set_extension("wav"); }
-    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
-        return Err("Choose a new .wav file".into());
-    }
+    if buses.is_empty() { return Err("Choose a bus".into()); }
+    let path = selection.take(file_id)?;
     let (reply, result) = std::sync::mpsc::channel();
     {
         let _guard = RECORD_VISIBILITY.lock().expect("recording visibility");
@@ -278,7 +269,7 @@ async fn record_bus(
             },
         )?;
     }
-    // Report a refused start to the chooser. Never hold the visibility
+    // Report a refused start to the recorder. Never hold the visibility
     // lock while the engine is working or waiting for PipeWire.
     tauri::async_runtime::spawn_blocking(move || result.recv())
         .await.map_err(|e| e.to_string())?
@@ -1308,6 +1299,7 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(record_file::Selection::default())
         .manage(AppData {
             cmd_tx: engine.cmd_tx.clone(),
             state: state.clone(),
@@ -1373,6 +1365,7 @@ fn main() {
             install_update,
             studio,
             play_wav,
+            record_file::choose_recording_file,
             record_bus,
             stop_recording,
             export_settings,

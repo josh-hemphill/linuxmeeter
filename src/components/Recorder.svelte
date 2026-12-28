@@ -12,6 +12,9 @@
   let buses = $state<BusId[]>([]);
   let gain = $state(0);
   let choosing = $state(false);
+  let file = $state<[number, string] | null>(null);
+  let starting = $state(false);
+  let busy = $derived(choosing || starting);
   let active = $derived(mixer.recording);
   let generation = $derived(mixer.studio?.generation);
   let selected = $derived(active
@@ -22,7 +25,10 @@
 
   $effect(() => {
     // The engine can recycle bus IDs on a profile or layout change.
-    if (generation !== undefined) buses = [];
+    if (generation !== undefined) {
+      buses = [];
+      file = null;
+    }
   });
 
   $effect(() => {
@@ -36,16 +42,38 @@
     return () => clearInterval(timer);
   });
 
-  async function start() {
-    if (!buses.length || missing || choosing || active) return;
+  let hint = $derived(!mixer.buses.some((b) => b.online) ? "No online buses"
+    : missing ? "Deselect offline buses"
+    : !buses.length ? "Select a bus to record"
+    : !file ? "Choose a new WAV file" : "Ready to record");
+
+  async function choose() {
+    if (busy || active) return;
+    const current = generation;
     choosing = true;
     mixer.recordingMessage = undefined;
     try {
-      await ipc.recordBus(mixer.profileName, mixer.studio?.generation ?? 0, [...buses], gain);
+      const choice = await ipc.chooseRecordingFile();
+      if (current === generation && choice) file = choice;
     } catch (reason) {
+      file = null;
       mixer.recordingMessage = String(reason);
     } finally {
       choosing = false;
+    }
+  }
+
+  async function start() {
+    if (!file || !buses.length || missing || busy || active) return;
+    starting = true;
+    mixer.recordingMessage = undefined;
+    try {
+      await ipc.recordBus(file[0], mixer.profileName, generation ?? 0, [...buses], gain);
+    } catch (reason) {
+      mixer.recordingMessage = String(reason);
+    } finally {
+      file = null;
+      starting = false;
     }
   }
 
@@ -62,12 +90,20 @@
         <small>WAV · 48 kHz · 16-bit</small>
       </div>
       <div class="bus-section">
-        <BusPicker buses={mixer.buses} {selected} compact disabled={!!active || choosing}
+        <BusPicker buses={mixer.buses} {selected} compact disabled={!!active || busy}
           label="Record buses" toggle={(id) => buses = toggle(buses, id)} />
-        <small title={summary}>{missing && !active ? "Remove offline buses" : summary || "Select one or more buses"}</small>
+        <small title={summary}>{missing && !active ? "Remove offline buses" : summary || "Select buses above"}</small>
       </div>
+      {#if !active}
+        <div class="file">
+          <button class="tool-btn" disabled={busy} onclick={choose}>
+            {choosing ? "Choosing…" : file ? "Change WAV…" : "Choose WAV…"}
+          </button>
+          <small title={file?.[1]}>{file?.[1] ?? "No file selected"}</small>
+        </div>
+      {/if}
       <div class="trim">
-        {#if choosing || active}
+        {#if busy || active}
           <span>TRIM<br/>{gain} dB</span>
         {:else}
           <Knob label="TRIM" readout value={gain} min={-36} max={0} step={1} defaultValue={0}
@@ -80,12 +116,12 @@
             ■ Stop recording
           </button>
         {:else}
-          <button class="tool-btn primary" disabled={choosing || !buses.length || missing} onclick={start}>
-            {choosing ? "Choosing file…" : "Choose file & record…"}
+          <button class="tool-btn primary" disabled={busy || !file || !buses.length || missing} onclick={start}>
+            <span class="dot"></span>{starting ? "Starting…" : "Start recording"}
           </button>
         {/if}
         <small title="Hiding the mixer, switching profiles or losing visibility for several seconds can end recording.">
-          Keep the mixer visible
+          <span role="status">{active ? "Keep the mixer visible" : hint}</span>
         </small>
       </div>
       <button class="tool-close" title={active ? "Collapse · recording continues" : "Close recorder"}
@@ -119,7 +155,13 @@
   .identity :global(svg), .running { color: var(--mute); }
   .running { font: 600 14px var(--mono); }
   .bus-section { min-width: 0; flex: 1; grid-template-columns: minmax(0, 1fr); }
-  .action { text-align: center; }
+  .action, .file { text-align: center; }
+  .file { display: grid; gap: 5px; width: clamp(112px, 15vw, 210px); }
+  .file button { border-color: var(--accent); color: var(--accent); height: 29px; }
+  .dot { width: 8px; height: 8px; background: currentColor; border-radius: 50%; }
+  @media (max-width: 940px) {
+    .transport .identity { display: none; }
+  }
   .action button { height: 29px; min-width: 152px; }
   small, p { font-size: 11px; color: var(--text-2); }
   small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

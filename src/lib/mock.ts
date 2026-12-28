@@ -244,7 +244,8 @@ export const mockIpc: Ipc = {
   },
   studio: async () => { throw new Error("Studio requires the desktop audio engine"); },
   playWav: async () => { throw new Error("Playback requires the desktop audio engine"); },
-  recordBus: async (_profile, _generation, buses) => {
+  chooseRecordingFile: async () => [1, "Preview.wav"],
+  recordBus: async (_fileId, _profile, _generation, buses) => {
     state.recording = buses[0];
     emitState();
   },

@@ -80,8 +80,8 @@
       <span class="dot"></span>{recording ? ui.recordingTime : "REC"}
     </button>
     {#if recording}
-      <button class="stop" title="Stop and finish WAV" aria-label="Stop recording"
-        onclick={() => void ipc.stopRecording().catch((e) => mixer.recordingMessage = String(e))}>■</button>
+      <button class="stop finish" title="Stop and finish WAV" aria-label="Stop recording"
+        onclick={() => void ipc.stopRecording().catch((e) => mixer.recordingMessage = String(e))}>■ Stop</button>
     {/if}
     <button class="toggle" class:active={ui.studioOpen || live.length > 0 || mixer.studio?.transmitting}
       title="Studio tools" aria-expanded={ui.studioOpen} onclick={() => (ui.studioOpen = !ui.studioOpen)}>
@@ -187,6 +187,7 @@
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mute); }
   .tools .recording { border-color: var(--mute); color: var(--text-1); }
   .tools .stop { background: var(--mute); color: #160b0b; width: 24px; height: 24px; border-radius: 2px; }
+  .tools .finish { width: 52px; font-size: 11px; font-weight: 600; }
   .tools .stop:hover { background: var(--clip); }
   .preview { display: flex; background: var(--accent-glow); flex: none; gap: 8px; padding: 4px 12px; align-items: center; justify-content: center; font-size: 12px; }
   .narrow { display: none; }
