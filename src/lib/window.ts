@@ -18,3 +18,11 @@ export async function minimize(): Promise<void> {
 export async function close(): Promise<void> {
   if (IS_TAURI) await (await win()).close();
 }
+
+export async function isMaximized(): Promise<boolean> {
+  return IS_TAURI && (await win()).isMaximized();
+}
+
+export async function toggleMaximize(): Promise<void> {
+  if (IS_TAURI) await (await win()).toggleMaximize();
+}
