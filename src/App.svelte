@@ -5,6 +5,8 @@
   import { ui } from "./lib/state/ui.svelte";
   import { update } from "./lib/state/update.svelte";
   import TopBar from "./components/TopBar.svelte";
+  import Recorder from "./components/Recorder.svelte";
+  import Studio from "./components/Studio.svelte";
   import StripRack from "./components/StripRack.svelte";
   import AppsPanel from "./components/AppsPanel.svelte";
   import EqPanel from "./components/EqPanel.svelte";
@@ -29,11 +31,15 @@
   <TopBar />
   <UpdateBanner />
   <ClockBanner />
+  <Recorder />
   {#if mixer.ready}
-    <!-- Meters read their colours and sizes once, so a new theme rebuilds them. -->
-    {#key ui.theme}
-      <StripRack />
-    {/key}
+    <div class="workspace">
+      <!-- Meters read their colours and sizes once, so a new theme rebuilds them. -->
+      {#key ui.theme}
+        <StripRack />
+      {/key}
+      <Studio />
+    </div>
   {:else}
     <main class="loading">connecting…</main>
   {/if}
@@ -59,6 +65,7 @@
     display: flex;
     flex-direction: column;
   }
+  .workspace { display: flex; flex: 1; min-height: 0; }
   .loading {
     flex: 1;
     display: flex;

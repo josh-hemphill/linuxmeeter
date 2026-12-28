@@ -17,6 +17,10 @@ function cached(): string | null {
 
 class UiStore {
   appsOpen = $state(false);
+  studioOpen = $state(false);
+  studioError = $state("");
+  recorderOpen = $state(false);
+  recordingTime = $state("00:00");
   externalSources = $state(false);
   /** Strip id whose EQ panel is open, or null. */
   eqStrip = $state<number | null>(null);

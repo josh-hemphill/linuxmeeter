@@ -9,8 +9,24 @@
   import { themeOf } from "../lib/themes";
   import ProfileMenu from "./ProfileMenu.svelte";
 
-  import Studio from "./Studio.svelte";
-  import Recorder from "./Recorder.svelte";
+  import ToolIcon from "./ToolIcon.svelte";
+
+  let live = $derived(Object.entries(mixer.studio?.sessions ?? {}).filter(([key]) => key !== "mix"));
+  let recording = $derived(mixer.recording);
+  let recordSources = $derived(mixer.studio?.recordingBuses.join(" + ") || recording);
+  let studioStatus = $derived(mixer.studio?.transmitting ? "TALK" : mixer.studio?.sessions.send ? "VBAN OUT"
+    : mixer.studio?.sessions.receive ? "VBAN IN" : live.length ? "LIVE " + live.length : "STUDIO");
+
+  async function stopSessions() {
+    if (!mixer.studio) return;
+    ui.studioError = "";
+    try {
+      await ipc.studio(mixer.studio.generation, { op: "stopAll" });
+    } catch (e) {
+      ui.studioError = String(e);
+      ui.studioOpen = true;
+    }
+  }
 
   let autostart = $state(false);
   onMount(async () => {
@@ -44,7 +60,7 @@
       title="Route all desktop audio through the System strip (makes linuxmeeter the default output device)"
       onclick={() => mixer.setDefaultOutput(!mixer.takeDefaultOutput)}
     >
-      DEFAULT OUT
+      <span class="wide">DEFAULT OUT</span><span class="narrow">DEF OUT</span>
     </button>
     <button
       class="toggle"
@@ -53,12 +69,31 @@
       title="Start linuxmeeter (minimized to tray) at login so virtual devices always exist"
       onclick={toggleAutostart}
     >
-      AUTOSTART
+      <span class="wide">AUTOSTART</span><span class="narrow">AUTO</span>
     </button>
   </div>
-  <Recorder />
-  <Studio />
-  <button class="toggle" title="Remember playback destinations" onclick={() => (ui.appsOpen = true)}>APPS</button>
+  <div class="tools" role="group" aria-label="Mixer tools">
+    <button class="toggle" class:active={ui.recorderOpen} class:recording
+      title={recording ? "Recording " + recordSources + " · Toggle recorder" : "Record a mix to WAV"}
+      aria-expanded={ui.recorderOpen} aria-label={recording ? "Recorder · " + ui.recordingTime : "Recorder"}
+      onclick={() => (ui.recorderOpen = !ui.recorderOpen)}>
+      <span class="dot"></span>{recording ? ui.recordingTime : "REC"}
+    </button>
+    {#if recording}
+      <button class="stop" title="Stop and finish WAV" aria-label="Stop recording"
+        onclick={() => void ipc.stopRecording().catch((e) => mixer.recordingMessage = String(e))}>■</button>
+    {/if}
+    <button class="toggle" class:active={ui.studioOpen || live.length > 0 || mixer.studio?.transmitting}
+      title="Studio tools" aria-expanded={ui.studioOpen} onclick={() => (ui.studioOpen = !ui.studioOpen)}>
+      <ToolIcon name="studio" size={14} />{studioStatus}
+    </button>
+    {#if live.length}
+      <button class="stop" title={"Stop Studio sessions only · " + live.map(([key]) => key).join(", ")}
+        aria-label="Stop Studio sessions" onclick={stopSessions}>■</button>
+    {/if}
+    <button class="toggle" class:active={ui.appsOpen} title="App routing" aria-haspopup="dialog"
+      onclick={() => (ui.appsOpen = true)}><ToolIcon name="apps" size={13} />APPS</button>
+  </div>
   <button class="iconbtn" title="Settings and global shortcuts" onclick={() => (ui.settingsOpen = true)}>
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
       <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.25" />
@@ -71,6 +106,12 @@
   </button>
   <WindowControls />
 </header>
+{#if mixer.studio?.exact}
+  <div class="preview banner">
+    <span>Profile preview · Changes are temporary. Save a new profile to keep them.</span>
+    <button class="tool-btn" onclick={() => ipc.loadProfile(mixer.profileName)}>Exit and reload</button>
+  </div>
+{/if}
 
 <style>
   .topbar {
@@ -106,12 +147,16 @@
     gap: 6px;
   }
   .toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
     height: 24px;
     padding: 0 8px;
     font: 500 10px var(--mono);
     letter-spacing: 0.06em;
     background: var(--bg-3);
-    color: var(--text-3);
+    color: var(--text-2);
     border: 1px solid var(--border-0);
     border-radius: 2px;
     box-shadow: inset 0 1px 0 var(--hl-top);
@@ -137,6 +182,20 @@
   .iconbtn:hover {
     background: var(--bg-4);
     color: var(--text-1);
+  }
+  .tools { display: flex; align-items: center; gap: 4px; padding-right: 9px; border-right: 1px solid var(--border-1); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mute); }
+  .tools .recording { border-color: var(--mute); color: var(--text-1); }
+  .tools .stop { background: var(--mute); color: #160b0b; width: 24px; height: 24px; border-radius: 2px; }
+  .tools .stop:hover { background: var(--clip); }
+  .preview { display: flex; background: var(--accent-glow); flex: none; gap: 8px; padding: 4px 12px; align-items: center; justify-content: center; font-size: 12px; }
+  .narrow { display: none; }
+  @media (max-width: 900px) {
+    .wide { display: none; }
+    .narrow { display: inline; }
+    .tools { padding-right: 4px; }
+    .tools :global(svg) { display: none; }
+    .center :global(.current) { max-width: 84px; }
   }
   @media (max-width: 1230px) {
     .topbar { gap: 6px; }
